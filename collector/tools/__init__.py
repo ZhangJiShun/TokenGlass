@@ -1,0 +1,36 @@
+"""每个工具一个模块，对外只有 scan(book, ranges, cache_dir=None) → 该工具的输出字典。"""
+
+from . import (claude, cmdcode, codex, copilot, deepseek_harness, devin, doubaowork, gemini, grok, grok_bot,
+               hermes, kimicode, mimocode, minimax, musecode, openclaw, opencode, pi, prime_agent, qoder, qwencode,
+               workbuddy, zcode)
+
+SCANNERS = {
+    "claude": claude.scan,
+    "codex": codex.scan,
+    "gemini": gemini.scan,
+    "grok": grok.scan,
+    "qoderwork": qoder.scan_work,
+    "qoder": qoder.scan_ide,
+    "qodercli": qoder.scan_cli,
+    "qodercli_cn": qoder.scan_cli_cn,
+    "opencode": opencode.scan,
+    "copilot": copilot.scan,
+    "kimicode": kimicode.scan,
+    "qwencode": qwencode.scan,
+    "hermes": hermes.scan,
+    "zcode": zcode.scan,
+    "devin": devin.scan,
+    "minimax": minimax.scan,
+    "mimocode": mimocode.scan,
+    "openclaw": openclaw.scan,
+    "pi": pi.scan,
+    "prime_agent": prime_agent.scan,
+    "workbuddy": workbuddy.scan,
+    "workbuddy_ai": workbuddy.scan_ai,
+    "codebuddy": workbuddy.scan_codebuddy,
+    "grok_bot": grok_bot.scan,
+    "doubaowork": doubaowork.scan,
+    "deepseek_harness": deepseek_harness.scan,
+    "musecode": musecode.scan,
+    "cmdcode": cmdcode.scan,
+}
