@@ -1,0 +1,36 @@
+name: Request New AI Tool
+description: Suggest a new AI coding tool or quota provider for TokenGlass
+title: "[Tool Request]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: Help us support more AI tools! The more detail about where the tool stores local usage logs, the faster we can add it.
+  - type: input
+    id: tool_name
+    attributes:
+      label: Tool Name & Website
+      placeholder: e.g. ExampleCode (https://example.com)
+    validations:
+      required: true
+  - type: textarea
+    id: log_path
+    attributes:
+      label: Local Usage Log Location
+      description: Where does this tool store session logs or SQLite databases on macOS / Linux?
+      placeholder: e.g. ~/.example/sessions/*.jsonl or ~/Library/Application Support/Example/state.db
+  - type: checkboxes
+    id: metrics
+    attributes:
+      label: What would you like TokenGlass to track?
+      options:
+        - label: Token counts (input / output / cache)
+        - label: Estimated API cost
+        - label: Model breakdown
+        - label: Project / folder attribution
+        - label: Subscription quota & reset timer
+  - type: textarea
+    id: sample
+    attributes:
+      label: Redacted Sample Log Entry (optional)
+      description: Please remove any prompts, file contents, emails, or API keys before pasting.

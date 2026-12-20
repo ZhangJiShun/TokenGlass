@@ -21,3 +21,6 @@
 
 # 菜单栏工具图标（LobeHub，MIT）：运行时用的 PNG 要入库
 !/Tokei/Sources/Tokei/Resources/icons/*.png
+
+# 公开仓库介绍页展示素材要入库
+!/docs/assets/*.png

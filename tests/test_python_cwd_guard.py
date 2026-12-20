@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = [ROOT / "install.sh", ROOT / "README.md", ROOT / "Tokei" / "Sources" / "Tokei" / "SyncSetupService.swift",
+FILES = [ROOT / "install.sh", *sorted(ROOT.glob("README*.md")), ROOT / "Tokei" / "Sources" / "Tokei" / "SyncSetupService.swift",
          *sorted((ROOT / "skills").glob("*.md"))]
 RUN = re.compile(r"\bpython3((?:\s+-[A-Za-z]+)*)\s+(-c\b|-(?=\s|$))")
 FILTER = 'sys.path[:] = [p for p in sys.path if p not in ("", ".")]'

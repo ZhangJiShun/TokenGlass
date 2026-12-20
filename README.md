@@ -1,106 +1,137 @@
 <p align="center">
-  <img src="https://img.shields.io/badge/macOS-13+-black?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+">
-  <img src="https://img.shields.io/badge/Swift-5.9+-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+">
-  <img src="https://img.shields.io/badge/Python-3.9+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.9+">
-  <a href="https://github.com/ZhangJiShun/TokenGlass/releases"><img src="https://img.shields.io/github/v/release/ZhangJiShun/TokenGlass?style=flat-square&color=blue" alt="最新版本"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT License"></a>
+  <img src="docs/assets/icon.png" width="96" height="96" alt="TokenGlass macOS menu bar app icon">
 </p>
 
-<h1 align="center">TokenGlass 有数</h1>
+<h1 align="center">TokenGlass</h1>
 
 <p align="center">
-  <strong>用 AI，心里有数——每一笔 Token 消耗清清楚楚。</strong><br>
-  <sub>住在 Mac 菜单栏里的 AI 用量表：用了多少、花了多少、额度还剩几成，抬眼就知道。</sub><br><br>
-  <a href="https://github.com/ZhangJiShun/TokenGlass/releases/latest">下载最新版</a> · <a href="#english">English</a>
+  <strong>Crystal-clear local tracking for every AI token you use.</strong><br>
+  <sub>A native macOS menu bar monitor for Claude Code, Codex, Gemini CLI, Antigravity, Cursor, GitHub Copilot, and 25+ AI coding tools — 100% local, zero telemetry.</sub>
+</p>
+
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ZhangJiShun/TokenGlass/releases"><img src="https://img.shields.io/github/v/release/ZhangJiShun/TokenGlass?style=flat-square&color=E07059" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/macOS-13%2B-111111?style=flat-square&logo=apple&logoColor=white" alt="macOS 13+">
+  <img src="https://img.shields.io/badge/Swift-5.9%2B-F05138?style=flat-square&logo=swift&logoColor=white" alt="Swift 5.9+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA043?style=flat-square" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/Privacy-100%25%20Local-0A7EA4?style=flat-square" alt="100% Local Zero Telemetry">
+  <a href="https://github.com/ZhangJiShun/TokenGlass/stargazers"><img src="https://img.shields.io/github/stars/ZhangJiShun/TokenGlass?style=flat-square&color=F59E0B" alt="GitHub Stars"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ZhangJiShun/TokenGlass/releases/latest"><strong>Download DMG</strong></a> ·
+  <a href="#why-tokenglass">Why TokenGlass</a> ·
+  <a href="#supported-ai-tools">Supported Tools</a> ·
+  <a href="#privacy--network">Privacy</a> ·
+  <a href="https://github.com/ZhangJiShun/TokenGlass/stargazers">⭐ Star on GitHub</a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png">
+    <img src="docs/assets/hero-dark.png" width="100%" alt="TokenGlass macOS menu bar app tracking Claude Code, Codex, Gemini, and Antigravity token usage, cache hit rates, costs, and live quota rings">
+  </picture>
+</p>
+
+<p align="center">
+  <img src="docs/assets/menubar-preview.png" width="100%" alt="TokenGlass live menu bar quota rings in macOS light and dark modes">
 </p>
 
 ---
 
-## 这是什么
+## Why TokenGlass?
 
-如果你同时用好几个 AI 编程工具（Claude Code、Codex、Gemini……），很难说清每天到底用了多少、按官方价折算值多少钱、订阅额度还剩几成。TokenGlass（有数）把这些数放进 Mac 菜单栏：
+If you switch between Claude Code, Codex, Gemini CLI, Cursor, and Copilot every day, it is hard to answer three simple questions: **how many tokens did I use, what would it cost at API rates, and how much subscription quota is left?**
 
-- **用量**：每个工具今天、本周、本月……各用了多少 token（AI 计费的基本单位，大约一个汉字或半个英文单词算一个）。
-- **成本**：按各家公开的接口价格折算成美元。这是“如果按量付费要花多少”，不是你实际付的订阅费。
-- **额度**：订阅套餐的 5 小时、每周额度用了百分之几，什么时候重置。
+TokenGlass puts all three right in your macOS menu bar:
 
-用量和成本都是从你电脑上各工具自己留下的记录里算出来的，不需要登录，也不会上传。额度要问各家的服务器：Codex、Kimi 的实时额度和 Antigravity、Devin（只读本机信息）默认就查，其余的要你打开对应开关后才查。
+- **25+ AI Tools in One Place** — Unified token counts, API-equivalent cost estimates, cache hit ratios, response speed, and live subscription quotas across the AI coding tools you actually use.
+- **100% Local & Auditable Privacy** — Usage and cost are computed on your Mac from each tool's local logs. No login required for usage stats, no prompt content read, no telemetry server, ever.
+- **Native SwiftUI Liquid Glass** — Built specifically for macOS 13+ with a live quota dial, dynamic menu bar rings, light/dark appearances, and smooth native performance — no Electron bloat.
+- **Multi-Device Git Sync & Vendor Pricing** — Merge usage across Macs and remote Linux servers using your own private Git repo. Starting prices come from official vendor rate cards with optional daily verification.
 
-## 主要功能
+> **Note on UI Language:** The current macOS app interface ships in Simplified Chinese (`zh-Hans`). English and Japanese UI localization are planned — contributions are welcome!
 
-- **菜单栏一眼看**：正在用的工具显示剩余额度的圆环，快用完时变橙、变红；可以只留一个图标，也可以同时显示两个额度。
-- **工具卡片**：每个工具一张卡，有 token、成本、缓存命中率（重复内容被缓存后会便宜很多，命中率越高越省钱）、常用模型和单价。
-- **统计页**：每日成本曲线、按周的热力图、各工具和各模型的占比。
-- **时间范围**：今天、昨天、本周、上周、本月、今年、全部，随时切换。
-- **项目足迹**：按项目文件夹看每个项目花了多少。
-- **额度轨迹**：记录额度随时间的变化，估算“按现在的用法，一整个周期大约能用多少”。
-- **多账号**：Claude 有多个账号时分开记账、一键切换。
-- **多设备同步**：通过你自己的私有 Git 仓库，把几台电脑（包括 Linux 服务器）的用量合在一起看。
-- **年度回顾**：一年的总用量、最忙的一天、最常用的工具和模型。
-- **资讯页**：AI 圈的热点榜和日报。
-- **贴心小功能**：久坐提醒、防止电脑休眠。
+## Features
 
-## 支持哪些工具
+- **Menu Bar at a Glance** — Dynamic rings track your active AI tool and shift orange/red as quotas run low. Choose a single calm mark, active ring, or dual quota windows.
+- **Tool Cards & Model Breakdown** — Input, output, cache read/write, reasoning tokens, cache hit rate, estimated cost, and per-model unit prices in one glance.
+- **7 Time Ranges** — Today, Yesterday, This Week, Last Week, This Month, This Year, and All Time.
+- **Analytics & Quota History** — Daily cost trends, weekly heatmaps, tool/model share breakdowns, and rolling quota consumption curves.
+- **Project Footprint** — See which folders and repositories consume the most tokens and cost.
+- **Claude Multi-Account** — Separate quota tracking and one-click switching when you juggle multiple Claude accounts.
+- **Multi-Device Sync** — Combine usage from multiple Macs and headless Linux servers through your own private Git repository.
+- **Year in Review, Sit Reminders & Keep-Awake** — Annual usage recap, gentle posture reminders, and a quick awake toggle built right in.
 
-| 工具 | 能看到什么 |
-|---|---|
-| Claude Code | token、成本、模型、项目；订阅额度（5 小时 / 每周） |
-| Codex（命令行和桌面版） | token、成本、模型、项目；订阅额度、重置卡、备用额度（Reserve） |
-| Gemini CLI / Antigravity | token、思考量、成本、模型；Antigravity 额度 |
-| Grok Build | token、成本、模型、项目、响应速度；额度（可选） |
-| Grok Bot | 会话活动；授权后显示官方给出的 token、模型、成本和额度 |
-| Kimi Code | token、模型、项目；额度（5 小时 / 订阅周期） |
-| Qwen Code | token、思考量、成本、模型 |
-| OpenCode | token、成本、模型；OpenCode Go 额度（可选） |
-| GitHub Copilot | 输出 token（含推理）、高级请求次数、模型、项目（只统计能核实的输出，详见下文） |
-| Devin | token、成本、模型；每日 / 每周额度和套餐 |
-| MiniMax Code | token、成本、模型、项目；填入 Key 后可查额度 |
-| DeepSeek Harness | token、成本（官方直连按人民币分时段计价）、模型、项目 |
-| WorkBuddy / WorkBuddy 国际版 | token、成本、缓存命中率、模型、项目 |
-| CodeBuddy Code | token、产品自己的点数、模型、项目 |
-| Hermes、Pi、Prime Agent、OpenClaw | token、成本、模型（OpenClaw 另有任务数） |
-| ZCode、MiMoCode、Muse Code、Command Code | token、成本、模型 |
-| Qoder（桌面版、QoderWork、命令行、国内版） | 调用次数、会话、时长；有记录的显示 token 和点数 |
-| 豆包工作（Doubao Work） | 新建的 Agent 会话数；连接账号后可查额度（暂时没有 token 和成本） |
-| Cursor、Zed、Sub2API、z.ai / GLM、千问办公 | 只看额度和账号信息（默认关闭，打开后才查） |
+## Supported AI Tools
 
-## 安装
+| Category | Tools | What TokenGlass Tracks |
+|---|---|---|
+| **Major Coding Agents** | Claude Code | Tokens, cost, models, projects; 5h / weekly quotas & multi-account |
+| | Codex (CLI & Desktop) | Tokens, cost, models, projects; 5h / weekly quotas, reset cards, Reserve quota |
+| | Gemini CLI / Antigravity | Tokens, thinking tokens, cost, models; local Antigravity quotas |
+| | Grok Build / Grok Bot | Tokens, cost, models, speed; opt-in official quota & usage events |
+| | GitHub Copilot | Output tokens (incl. reasoning), premium requests, models, projects (`Output only`)* |
+| | Devin | Tokens, cost, models; daily / weekly quotas & plan info |
+| **Open & Regional Agents** | OpenCode | Tokens, cost, models; opt-in OpenCode Go quota |
+| | Kimi Code | Tokens, cost, models, projects; 5h / cycle quotas |
+| | Qwen Code | Tokens, thinking tokens, cost, models |
+| | MiniMax Code | Tokens, cost, models, projects; optional API-key quota |
+| | DeepSeek Harness | Tokens, peak/off-peak CNY cost, models, projects |
+| | WorkBuddy / WorkBuddy AI | Tokens, cost, cache hit, models, projects |
+| | CodeBuddy Code | Tokens, credits, models, projects |
+| | Hermes, Pi, Prime Agent, OpenClaw | Tokens, cost, models (plus task counts for OpenClaw) |
+| | ZCode, MiMoCode, Muse Code, Command Code | Tokens, cost, models |
+| | Qoder (Desktop, QoderWork, CLI, CN) | Calls, sessions, duration, tokens/credits when recorded |
+| | Doubao Work | Agent session counts; optional connected quota |
+| **Quota-Only (Opt-In)** | Cursor, Zed, Sub2API, z.ai / GLM, QwenWork | Subscription quotas & account status (disabled by default) |
 
-1. 到 [发布页](https://github.com/ZhangJiShun/TokenGlass/releases/latest) 下载最新的 `TokenGlass.dmg`。
-2. 打开后把 TokenGlass 拖进“应用程序”文件夹。
-3. 第一次打开如果被 macOS 拦下（安装包没有经过苹果公证），在“终端”里运行下面这行再打开：
+<sub>* GitHub Copilot's local logs only confirm output tokens and premium request counts reliably (see [copilot-sdk#2834](https://github.com/github/copilot-sdk/issues/2834)), so TokenGlass displays Copilot as **Output only** without guessing input costs.</sub>
+
+## Installation
+
+1. Download the latest `TokenGlass.dmg` from [GitHub Releases](https://github.com/ZhangJiShun/TokenGlass/releases/latest) (Apple Silicon / `arm64`, macOS 13+).
+2. Open the disk image and drag **TokenGlass** into **Applications**.
+3. On first launch, macOS may warn that the app is not notarized. Clear the quarantine flag in Terminal and reopen:
 
    ```bash
    sudo xattr -rd com.apple.quarantine /Applications/TokenGlass.app
    ```
 
-TokenGlass 每小时看一次发布页有没有新版本，有的话在面板顶部提示，你点了才会下载安装。从旧版 Tokei 升级时，历史账本、设置、多设备同步和钥匙串密钥会自动保留。
+TokenGlass checks GitHub Releases once per hour and shows a subtle prompt when a newer version is available — updates only download and install when you click **Upgrade**, verified with SHA-256 checksums.
+
+> **Upgrading from Tokei?** Your existing history ledger, settings, Keychain credentials, and multi-device sync repository carry over automatically. No data is lost.
 
 <details>
-<summary>从源码自己构建</summary>
-
-需要 macOS 13 以上和 Swift 5.9 以上（装命令行工具即可，不需要完整的 Xcode）。
+<summary><strong>Build from source</strong> (macOS 13+, Swift 5.9+, no Xcode required)</summary>
 
 ```bash
 git clone https://github.com/ZhangJiShun/TokenGlass.git
 cd TokenGlass/Tokei && TOKEI_LOCAL_BUILD=1 bash package.sh && open ~/Library/Caches/tokei-package/TokenGlass.app
 ```
 
-本机有开发者证书时会自动用它签名，这样存在钥匙串里的密钥在重新构建后还能读到；没有证书就用临时签名。想指定签名方式：`TOKEI_CODESIGN_IDENTITY=-` 强制临时签名，`TOKEI_CODESIGN_IDENTITY="证书名称"` 指定证书。发布页上的安装包一律是临时签名。
+When a local signing certificate exists, `package.sh` uses it so Keychain items stay accessible across rebuilds; otherwise it falls back to ad-hoc signing (`TOKEI_CODESIGN_IDENTITY=-` to force ad-hoc). Release DMGs on GitHub are ad-hoc signed.
 
 </details>
 
-## 多设备同步
+## Multi-Device Sync
 
-几台电脑共用一个**你自己的私有 Git 仓库**，每台机器只往里写自己那一份用量快照，TokenGlass 读的时候再合起来。仓库里只有用量数字，没有对话内容和账号凭据。
+Sync multiple Macs and remote Linux servers using **your own private Git repository**. Each machine writes only its own JSON usage snapshot — no conversation logs, no credentials, no quotas ever leave your machine.
 
-**Mac：** 设置 → 多设备同步 → 打开，选一个 Git 仓库所在的文件夹。
+- **On Mac:** Go to **Settings → Multi-Device Sync**, turn it on, and select your private Git repo folder.
+- **On Linux / remote servers:** Expand the setup snippet below.
 
-**装在远程 Linux 服务器上：**
+<details>
+<summary><strong>Linux / headless server setup script</strong></summary>
 
 ```bash
-git clone "<你的私有仓库>" ~/.tokei/sync
-# 下载失败就停在这里，不写配置、不装定时任务
+git clone "<your-private-sync-repo>" ~/.tokei/sync
+# Stops immediately if downloading the collector fails
 if curl -fsSL https://github.com/ZhangJiShun/TokenGlass/releases/latest/download/tokei-collector.pyz -o ~/.tokei/tokei-collector.pyz; then
 printf '{"sync_dir":"~/.tokei/sync","device_id":"%s","auto_sync":true,"sync_interval":30}\n' "$(hostname -s)" > ~/.tokei/config.json
 cat > ~/.tokei/tokei-sync.sh <<'TOKEI_SYNC_SCRIPT_EOF'
@@ -145,94 +176,87 @@ echo "Tokei sync: 推送重试 3 次仍然失败" >&2
 exit "1"
 TOKEI_SYNC_SCRIPT_EOF
 chmod 755 ~/.tokei/tokei-sync.sh
-# 登记定时任务：每 30 分钟采集并同步一次，输出追加到 ~/.tokei/sync.log
 { crontab -l 2>/dev/null | grep -v 'tokei-sync.sh' || true; echo '*/30 * * * * ~/.tokei/tokei-sync.sh >> ~/.tokei/sync.log 2>&1'; } | crontab -
 else
-  echo "下载采集器失败，检查网络后重新运行这段命令" >&2
+  echo "Failed to download collector. Check your network and retry." >&2
 fi
 ```
 
-## 隐私和联网
+</details>
 
-- **本机算**：token、成本、项目统计全部在你电脑上完成，TokenGlass 不收集、不上报任何使用数据，也没有自己的服务器。
-- **只读记录**：TokenGlass 只读各工具的用量记录，不读对话正文；需要缓存的地方只存数字和打乱过的编号。
-- **联网都有开关**：每一处要联网的地方（查额度、核对模型价格、资讯页、检查更新、多设备同步）都列在 **设置 → 隐私与网络** 里，写明连哪里、用什么身份，大多可以随时关掉。目前只有 Kimi 的实时额度还不能在界面里关，可以用环境变量 `TOKEI_KIMI_LIVE_QUOTA=0` 关掉。
-- **额度查询默认能不查就不查**：Cursor、Zed、Sub2API、z.ai、千问办公、MiniMax、OpenCode Go、豆包工作的额度默认关闭；需要密钥的（Sub2API、z.ai、MiniMax）存在 macOS 钥匙串里，不写进配置文件。复用别的工具登录状态的（Cursor、Zed、Codex、Kimi），TokenGlass 只读不改，不会替它们刷新登录。
-- **额度不进同步**：各家额度和账号信息只留在本机，不写进多设备同步的仓库。
+## Privacy & Network
 
-## 数据从哪来
+- **Computed Locally:** Token counts, costs, and project stats run 100% on your Mac. TokenGlass has no backend server and sends zero telemetry.
+- **Metadata Only:** Reads only numeric usage fields from local tool records — never your chat prompts or code.
+- **Every Call Has a Switch:** All outbound requests (quota checks, pricing refresh, news feed, update check, Git sync) are listed clearly in **Settings → Privacy & Network** with individual toggles. (Kimi live quota can be disabled via `TOKEI_KIMI_LIVE_QUOTA=0`.)
+- **Opt-In Credentials:** API keys you enter (Sub2API, z.ai, MiniMax) are stored in the macOS Keychain, never plain config files. Reused logins (Cursor, Zed, Codex, Kimi) are strictly read-only.
+- **Quotas Stay Local:** Account details and subscription quotas are never written to your multi-device sync repository.
 
-想核对某个数是怎么来的，可以对照这张表找到原始记录。路径里的 `~` 指你的用户主目录。
+## Data Sources & Cost Calculation
 
-| 工具 | TokenGlass 读的位置 |
+TokenGlass multiplies local token counts (input, output, cache read, cache write) by public API rates per million tokens. Tools that record their own cost (such as Hermes, Pi, and parts of OpenCode) use those exact values.
+
+- Starting prices are built by `scripts/build_pricing.py` from official OpenAI, Anthropic, Google, xAI, DeepSeek, and MiniMax pricing pages, with OpenRouter catalog fallback.
+- Override any model rate locally in `~/.tokei/pricing_overrides.json`.
+- A persistent daily ledger (`~/.tokei/ledger.json`) preserves history even after tools prune old local logs.
+
+For full methodology and field definitions, see [CALCULATION.md](CALCULATION.md), [CONTEXT.md](CONTEXT.md), and [docs/collector-spec/](docs/collector-spec/).
+
+<details>
+<summary><strong>Where TokenGlass reads local usage records</strong> (24 tool paths)</summary>
+
+| Tool | Local Record Location |
 |---|---|
-| Claude Code | `~/.claude/projects/` 下的会话记录（含子代理） |
-| Codex | `~/.codex/sessions/` 和归档目录 `~/.codex/archived_sessions/` |
-| Gemini CLI / Antigravity | `~/.gemini/` 下各客户端的 `conversations/` 会话库 |
-| Grok Build | `~/.grok/logs/unified.jsonl` 和 `~/.grok/sessions/` |
+| Claude Code | `~/.claude/projects/` (including subagents) |
+| Codex | `~/.codex/sessions/` and `~/.codex/archived_sessions/` |
+| Gemini CLI / Antigravity | `~/.gemini/` client `conversations/` databases |
+| Grok Build | `~/.grok/logs/unified.jsonl` and `~/.grok/sessions/` |
 | Grok Bot | `~/Library/Application Support/Grok Bot/sand-client-persistence/` |
-| Kimi Code | `~/.kimi-code/`（旧版 `~/.kimi/`）下的会话记录 |
-| Qwen Code | `~/.qwen/` 下的用量记录 |
-| OpenCode | `~/.local/share/opencode/` 的数据库（旧版的 `storage/message/`） |
-| GitHub Copilot | `~/.copilot/` 下的会话记录和数据库 |
-| Devin | `~/.local/share/devin/cli/sessions.db`；额度读桌面端缓存的套餐信息 |
-| MiniMax Code | `~/.minimax/v2/sqlite/runtime-state.sqlite` 和同目录的运行日志 |
-| DeepSeek Harness | `~/.dsh/sessions/` 下的压缩会话 |
-| WorkBuddy / 国际版 / CodeBuddy | `~/.workbuddy/projects/`、`~/.workbuddy-ai/projects/`、`~/.codebuddy/projects/` |
-| Hermes | `~/.hermes/state.db` 和各 profile 下的 `state.db` |
-| Pi / Prime Agent | `~/.pi/agent/sessions/`（含 oh-my-pi 的 `~/.omp/`）、`~/.prime/agent/` |
-| OpenClaw | `~/.openclaw/state/openclaw.sqlite` 和任务库 |
-| ZCode | `~/.zcode/cli/db/db.sqlite`（SQLite 数据库） |
-| MiMoCode | `~/.local/share/mimocode/` 或 `~/Library/Application Support/mimocode/` 的数据库 |
+| Kimi Code | `~/.kimi-code/` (legacy `~/.kimi/`) |
+| Qwen Code | `~/.qwen/` |
+| OpenCode | `~/.local/share/opencode/` database (legacy `storage/message/`) |
+| GitHub Copilot | `~/.copilot/` session logs and database |
+| Devin | `~/.local/share/devin/cli/sessions.db` |
+| MiniMax Code | `~/.minimax/v2/sqlite/runtime-state.sqlite` |
+| DeepSeek Harness | `~/.dsh/sessions/` |
+| WorkBuddy / AI / CodeBuddy | `~/.workbuddy/projects/`, `~/.workbuddy-ai/projects/`, `~/.codebuddy/projects/` |
+| Hermes | `~/.hermes/state.db` and profile databases |
+| Pi / Prime Agent | `~/.pi/agent/sessions/` (incl. `~/.omp/`), `~/.prime/agent/` |
+| OpenClaw | `~/.openclaw/state/openclaw.sqlite` |
+| ZCode | `~/.zcode/cli/db/db.sqlite` |
+| MiMoCode | `~/.local/share/mimocode/` or `~/Library/Application Support/mimocode/` |
 | Muse Code | `~/.local/share/muse/sessions/` |
 | Command Code | `~/.commandcode/projects/` |
-| Qoder 系列 | QoderWork：`~/Library/Application Support/QoderWork/data/agents.db`；桌面版：`~/Library/Application Support/Qoder/SharedClientCache/cache/db/local.db`（默认不读）；命令行：`~/.qoder/projects/`，国内版 `~/.qoder-cn/projects/` |
-| 豆包工作 | `~/Library/Application Support/DoubaoWork/` 下的本地缓存 |
+| Qoder Suite | QoderWork: `~/Library/Application Support/QoderWork/data/agents.db`; CLI: `~/.qoder/projects/`, CN: `~/.qoder-cn/projects/` |
+| Doubao Work | `~/Library/Application Support/DoubaoWork/` |
 
-大多数位置都能用 `TOKEI_` 开头的环境变量改到别处，逐个工具的细节见 [docs/collector-spec/](docs/collector-spec/)。
+Most paths can be overridden with `TOKEI_*` environment variables — see [docs/collector-spec/](docs/collector-spec/).
 
-## 成本是怎么算的
+</details>
 
-简单说：**token 数 × 各家公开的单价**。输入、输出、缓存读、缓存写各有各的价，缓存读通常只有输入价的一成左右，有的更低。
+## Support & Community
 
-- 工具自己记了花费的（比如 Hermes、Pi、OpenCode 部分记录），直接用它记的数。
-- 安装包里附带一份起始价格表，由 `scripts/build_pricing.py` 从 OpenAI、Anthropic、Google、xAI、DeepSeek、MiniMax 的官方价格页生成，官方页上没有的模型沿用公开的模型价格目录（OpenRouter），每个模型都标着价格出处。
-- App 运行后每天在后台核对一次价格（设置里可以关）：你电脑上那份价格表会按 OpenRouter 目录整份刷新，目录里有的模型改用目录价；OpenAI 的模型另外按 OpenAI 官网核对，以官网为准。已经装过 TokenGlass（或旧版 Tokei）的电脑一直用自己那份，不会被新安装包替换。
-- 价格表里找不到的新模型，先找同一系列的上一版，再按名字里的系列粗估；估算的模型会注明“参照了哪个模型”。
-- 想用自己的价格：在 `~/.tokei/pricing_overrides.json` 里写上，它的优先级最高。
+If TokenGlass helps you keep track of your AI coding spend and quotas, **giving the repo a ⭐ Star** is the best way to help more developers discover it.
 
-完整规则（各工具怎么数 token、缓存命中率怎么算、额度周期怎么对）见 [CALCULATION.md](CALCULATION.md)，用到的名词见 [CONTEXT.md](CONTEXT.md)。
+- **Missing an AI tool?** [Request tool support →](https://github.com/ZhangJiShun/TokenGlass/issues/new?template=tool_request.yml)
+- **Found a bug?** [Open a bug report →](https://github.com/ZhangJiShun/TokenGlass/issues/new?template=bug_report.yml)
+- **Ideas, feedback, or questions?** [Join GitHub Discussions →](https://github.com/ZhangJiShun/TokenGlass/discussions)
+- **Want to contribute?** Read [CONTRIBUTING.md](CONTRIBUTING.md).
 
-### 关于 GitHub Copilot 的数字
+<p align="center">
+  <a href="https://www.star-history.com/#ZhangJiShun/TokenGlass&Date">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=ZhangJiShun/TokenGlass&type=Date&theme=dark">
+      <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=ZhangJiShun/TokenGlass&type=Date">
+      <img alt="TokenGlass GitHub Star History Chart" src="https://api.star-history.com/svg?repos=ZhangJiShun/TokenGlass&type=Date" width="680">
+    </picture>
+  </a>
+</p>
 
-Copilot 的本地记录里，只有“输出 token（含推理）”和“高级请求次数”能确定口径，输入和缓存到底怎么算官方还没说清（见 [SDK issue #2834](https://github.com/github/copilot-sdk/issues/2834)）。所以 Copilot 卡片标着 **Output only**，只显示输出和高级请求次数，不估成本，也不猜剩余额度。
+## License
 
-## 版本记录
+TokenGlass is open-source software licensed under the [MIT License](LICENSE) — Copyright (c) 2026 ZhangJiShun. Third-party components (`CZstd`, LobeHub icons, GitHub trademark mark) remain under their respective licenses or guidelines; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-每个版本改了什么，见[发布页](https://github.com/ZhangJiShun/TokenGlass/releases)。
+## Acknowledgments
 
----
-
-<a id="english"></a>
-
-## English
-
-**TokenGlass** — *Crystal-clear local tracking for every AI token you use.*
-
-TokenGlass is a macOS menu bar app that shows how much you use your AI coding tools — Claude Code, Codex, Gemini / Antigravity, Grok, Kimi Code, OpenCode, Copilot and about twenty more.
-
-- **Usage and cost** are computed on your Mac from each tool's local usage records, priced at the vendors' public API rates. Nothing is uploaded.
-- **Subscription quotas** (5-hour / weekly windows, reset times) are queried only for the tools you turn on, reusing their existing local sign-in or a key you store in the macOS Keychain.
-- **Also included:** daily cost charts, per-project breakdowns, quota history, multi-device sync through your own private Git repository, a yearly recap, sit reminders and keep-awake.
-
-Download the latest build from [Releases](https://github.com/ZhangJiShun/TokenGlass/releases/latest). Every network call is listed, with its switch, under Settings → Privacy & Network.
-
-## 许可证 / License
-
-本项目主体代码采用 [MIT License](LICENSE) 开源（Copyright (c) 2026 ZhangJiShun）。仓库中包含的第三方组件（`CZstd`、LobeHub 图标及 GitHub 商标素材）各自沿用原协议或商标指南，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
-
-This project is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 ZhangJiShun). Third-party components are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
-
-## 致谢
-
-TokenGlass（有数）的前身曾参考 [cclank/tokei](https://github.com/cclank/tokei) 的产品思路；当前全部源代码均已按行为独立重写。Cursor、Zed、Sub2API、z.ai 和 Antigravity 的额度查询参考了 [CodexBar](https://github.com/steipete/CodexBar) 的做法，按自己的方式重新实现。
+TokenGlass was originally inspired by [cclank/tokei](https://github.com/cclank/tokei) and independently rewritten from scratch by behavior. Quota polling patterns for Cursor, Zed, Sub2API, z.ai, and Antigravity drew inspiration from [CodexBar](https://github.com/steipete/CodexBar).

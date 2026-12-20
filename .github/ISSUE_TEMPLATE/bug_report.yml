@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in TokenGlass
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report an issue! Please make sure not to paste API keys, emails, or private conversation logs.
+  - type: input
+    id: version
+    attributes:
+      label: TokenGlass Version
+      placeholder: e.g. v2.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: macOS Version & Chip
+      placeholder: e.g. macOS 15.2, Apple M3 Pro
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and what you expected to see.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open TokenGlass
+        2. Click ...
+        3. See error
+  - type: textarea
+    id: tool
+    attributes:
+      label: Affected AI Tool (optional)
+      placeholder: e.g. Claude Code, Codex, Gemini CLI
