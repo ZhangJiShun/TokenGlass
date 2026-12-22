@@ -171,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PanelRoot.syncQoderIdeConfigOnLaunch()
         PanelRoot.syncGrokLiveQuotaConfigOnLaunch()
         PanelRoot.syncQwenWorkQuotaConfigOnLaunch()
+        PanelRoot.syncMuseConfigOnLaunch()
         let doubaoQuotaEnabled = UserDefaults.standard.bool(forKey: DoubaoWorkQuotaBridge.defaultsKey)
         SyncManager.setDoubaoWorkQuotaEnabled(doubaoQuotaEnabled)
         DoubaoWorkQuotaBridge.shared.configure(enabled: doubaoQuotaEnabled)

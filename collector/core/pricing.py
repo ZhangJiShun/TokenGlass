@@ -393,17 +393,19 @@ class PriceBook:
             return RESERVE_PRICE_MODEL
         return model if self.pricing_id(model) is not None else CODEX_FALLBACK_PRICE_MODEL
 
-    def codex_cost(self, model, inp, cached, out):
-        """inp 含缓存部分；推理 token 已含在 out 里。"""
-        key = ("codex_rates", model)
+    def codex_cost(self, model, inp, cached, out, tier=None):
+        """inp 含缓存部分；推理 token 已含在 out 里。tier 为 fast / ultrafast 且官方表有对应档位价时按档计价。"""
+        normalized_tier = {"priority": "fast", "fast": "fast", "ultrafast": "ultrafast"}.get(
+            (tier or "").strip().lower()) if isinstance(tier, str) else None
+        key = ("codex_rates", model, normalized_tier)
         rates = self._memo.get(key)
         if rates is None:
-            rates = self._memo[key] = self._codex_rates(model)
+            rates = self._memo[key] = self._codex_rates(model, normalized_tier)
         base, profile = rates
         if profile is not None:
-            tier = profile if inp > profile["threshold"] else base
-            return ((inp - cached) * tier["in"] + cached * tier["cache_read"]
-                    + out * tier["out"]) / 1e6
+            chosen = profile if inp > profile["threshold"] else base
+            return ((inp - cached) * chosen["in"] + cached * chosen["cache_read"]
+                    + out * chosen["out"]) / 1e6
         # 超过 272K 的长上下文：输入、缓存读 ×2，输出 ×1.5
         high = inp > CODEX_HIGH_CONTEXT
         input_rate = base["in"] * (2 if high else 1)
@@ -411,16 +413,29 @@ class PriceBook:
         output_rate = base["out"] * (1.5 if high else 1)
         return (inp - cached) / 1e6 * input_rate + cached / 1e6 * cache_rate + out / 1e6 * output_rate
 
-    def _codex_rates(self, model):
+    def _valid_long_context(self, profile):
+        return (isinstance(profile, dict)
+                and isinstance(profile.get("threshold"), int)
+                and 0 < profile["threshold"] <= 10_000_000
+                and all(valid_price(profile.get(k)) for k in ("in", "out", "cache_read")))
+
+    def _codex_rates(self, model, tier=None):
         priced = self.codex_price_model(model)
         base = self.price(priced)
         price_id = self.pricing_id(priced)
-        profile = self.official.get(price_id, {}).get("long_context")
+        official_entry = self.official.get(price_id, {})
         custom_models = self.user_overrides.get("models")
         custom = custom_models.get(price_id) if isinstance(custom_models, dict) else None
-        usable = (isinstance(profile, dict)
-                  and (custom is None or _shipped_default(price_id, custom))
-                  and isinstance(profile.get("threshold"), int)
-                  and 0 < profile["threshold"] <= 10_000_000
-                  and all(valid_price(profile.get(k)) for k in ("in", "out", "cache_read")))
+        allow_official = custom is None or _shipped_default(price_id, custom)
+        if tier and allow_official:
+            tiers = official_entry.get("service_tiers")
+            tier_entry = tiers.get(tier) if isinstance(tiers, dict) else None
+            if (isinstance(tier_entry, dict)
+                    and valid_price(tier_entry.get("in")) and tier_entry["in"] > 0
+                    and valid_price(tier_entry.get("out")) and tier_entry["out"] > 0
+                    and valid_price(tier_entry.get("cache_read"))):
+                tier_profile = tier_entry.get("long_context")
+                return tier_entry, (tier_profile if self._valid_long_context(tier_profile) else None)
+        profile = official_entry.get("long_context")
+        usable = allow_official and self._valid_long_context(profile)
         return base, (profile if usable else None)

@@ -71,7 +71,7 @@ TokenGlass（有数）把这三件事安安静静放进 Mac 菜单栏：
 | 分类 | 工具 | 能看到什么 |
 |---|---|---|
 | **主力编程助手** | Claude Code | token、成本、模型、项目；5 小时 / 每周额度、多账号 |
-| | Codex（命令行与桌面版） | token、成本、模型、项目；订阅额度、重置卡、备用额度 |
+| | Codex（命令行与桌面版） | token、分档计价成本、模型、项目；订阅额度、重置卡、备用额度 |
 | | Gemini CLI / Antigravity | token、思考量、成本、模型；本机 Antigravity 额度 |
 | | Grok Build / Grok Bot | token、成本、模型、速度；可选查询官方额度与用量事件 |
 | | GitHub Copilot | 输出 token（含推理）、高级请求次数、模型、项目（`Output only`）* |
@@ -86,6 +86,8 @@ TokenGlass（有数）把这三件事安安静静放进 Mac 菜单栏：
 | | ZCode、MiMoCode、Muse Code、Command Code | token、成本、模型 |
 | | Qoder 系列（桌面版、QoderWork、CLI、国内版） | 调用次数、会话、时长，以及有记录时的 token / 点数 |
 | | 豆包工作（Doubao Work） | Agent 会话数；可选连接账号查额度 |
+| | Muse 桌面版（默认关闭、仅本机） | 本地聊天缓存里的 token 与生成速度（不同步） |
+| | Skydive（仅本机） | 会话数、任务数与时长；共享 Codex 周额度（不同步） |
 | **仅看额度（默认关闭）** | Cursor、Zed、Sub2API、z.ai / GLM、千问办公 | 订阅额度与账号状态（打开开关后才查） |
 
 <sub>* Copilot 本地记录目前只能核实输出 token 和高级请求次数（见 [SDK issue #2834](https://github.com/github/copilot-sdk/issues/2834)），因此标为 **Output only**，不虚构输入成本。</sub>
@@ -103,6 +105,8 @@ TokenGlass（有数）把这三件事安安静静放进 Mac 菜单栏：
 TokenGlass 每小时检查一次 GitHub 发布页，有新版就在顶部轻提示，你点升级才会下载并用 SHA-256 校验安装。
 
 > **从旧版 Tokei 升级？** 历史账本、设置、钥匙串密钥和多设备同步仓库会自动保留，无需重新配置。
+>
+> **需要 Windows 版本？** TokenGlass 目前专注把 macOS 13+ 原生体验做好；如果你希望支持 Windows，欢迎到 [GitHub Discussions](https://github.com/ZhangJiShun/TokenGlass/discussions) 或 Issues 留言点赞，我们会根据真实需求排期。
 
 <details>
 <summary><strong>从源码自己构建</strong>（macOS 13+，Swift 5.9+，不需要 Xcode）</summary>

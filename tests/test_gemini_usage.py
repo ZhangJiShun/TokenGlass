@@ -281,7 +281,7 @@ class UsageTests(DatabaseFixture):
         total = got["ranges"]["all"]
         self.assertEqual([total["cached"], total["out"], total["thoughts"]], [2000, 150, 60])
         self.assertEqual(total["in"], 2700 - 2000)  # 展示的输入不含缓存
-        self.assertEqual(total["perf"]["tps"], 150.0)  # 回复 token ÷ 流式时长：150 ÷ 1 秒
+        self.assertEqual(total["perf"]["tps"], 210.0)  # (回复 + 思考) ÷ 流式时长：(150 + 60) ÷ 1 秒
         self.assertEqual(total["sessions"], 1)
         self.assertEqual(again, got)
 
@@ -313,8 +313,8 @@ class BrokenInputTests(DatabaseFixture):
         total = self.scan(dirs=[os.path.dirname(db_file)])["ranges"]["all"]
         speed = total["perf"]
         self.assertEqual([total["out"], total["thoughts"]], [3166, 550])
-        self.assertEqual([speed[k] for k in ("n", "o", "g", "tps")], [2, 3166, 57.983, 54.6])
-        self.assertEqual(speed["models"][display_name("gemini-4-neon")]["tps"], 53.8)
+        self.assertEqual([speed[k] for k in ("n", "o", "g", "tps")], [2, 3716, 57.983, 64.1])
+        self.assertEqual(speed["models"][display_name("gemini-4-neon")]["tps"], 62.6)
         self.assertEqual(speed["tn"], 2)
         timing = self.cache_files()[os.path.realpath(db_file)]["events"][0]["timing"]
         self.assertEqual(timing, [5.9404, 56.9831])

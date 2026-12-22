@@ -96,21 +96,20 @@ extension PanelRoot {
 /// 工具页的「程序坞」卡（2026-12-06 效果图方案 B）：一键 `killall Dock`，系统会自动把程序坞拉起来。
 /// 程序坞连续运行多天后偶尔不再把自己占的那块报给系统，窗口放大后底部会钻到程序坞下面，重启一下就好。
 private struct ToolsDockSectionView: View {
-    private enum Outcome { case done, failed }
-    @State private var outcome: Outcome?
-    @State private var running = false
-    @State private var attempt = 0
+    @ObservedObject private var dock = DockRestarter.shared
 
     var body: some View {
         PanelRoot.settingsSection("dock.rectangle", L("程序坞")) {
             PanelRoot.settingsControlRow(L("重启程序坞")) {
-                PanelRoot.settingsActionButton(icon: "dock.rectangle", title: L("重启")) { restart() }
+                PanelRoot.settingsActionButton(icon: "dock.rectangle", title: L("重启")) { dock.restart() }
+                    .disabled(dock.running)
+                    .opacity(dock.running ? 0.55 : 1)
             }
             Text(L("放大窗口后底部钻到程序坞下面时，点一下"))
                 .ink(9.5, Theme.tTertiary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            switch outcome {
+            switch dock.outcome {
             case .done:
                 Label(L("程序坞已重启"), systemImage: "checkmark")
                     .font(.system(size: Theme.fontSize(9.5), weight: .medium))
@@ -123,29 +122,6 @@ private struct ToolsDockSectionView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             case nil:
                 EmptyView()
-            }
-        }
-    }
-
-    private func restart() {
-        guard !running else { return }
-        running = true
-        attempt += 1
-        let current = attempt
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = SubprocessRunner.run(
-                executableURL: URL(fileURLWithPath: "/usr/bin/killall"),
-                arguments: ["Dock"],
-                timeout: 10,
-                discardOutput: true
-            ).succeeded
-            DispatchQueue.main.async {
-                running = false
-                outcome = ok ? .done : .failed
-                // 4 秒后提示自己收起；期间又点了一次就让新的那次说了算。
-                DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
-                    if attempt == current { outcome = nil }
-                }
             }
         }
     }

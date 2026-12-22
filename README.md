@@ -73,7 +73,7 @@ TokenGlass puts all three right in your macOS menu bar:
 | Category | Tools | What TokenGlass Tracks |
 |---|---|---|
 | **Major Coding Agents** | Claude Code | Tokens, cost, models, projects; 5h / weekly quotas & multi-account |
-| | Codex (CLI & Desktop) | Tokens, cost, models, projects; 5h / weekly quotas, reset cards, Reserve quota |
+| | Codex (CLI & Desktop) | Tokens, cost (with service tiers), models, projects; 5h / weekly quotas, reset cards, Reserve quota |
 | | Gemini CLI / Antigravity | Tokens, thinking tokens, cost, models; local Antigravity quotas |
 | | Grok Build / Grok Bot | Tokens, cost, models, speed; opt-in official quota & usage events |
 | | GitHub Copilot | Output tokens (incl. reasoning), premium requests, models, projects (`Output only`)* |
@@ -89,6 +89,8 @@ TokenGlass puts all three right in your macOS menu bar:
 | | ZCode, MiMoCode, Muse Code, Command Code | Tokens, cost, models |
 | | Qoder (Desktop, QoderWork, CLI, CN) | Calls, sessions, duration, tokens/credits when recorded |
 | | Doubao Work | Agent session counts; optional connected quota |
+| | Muse Desktop (opt-in, local-only) | Cached chat tokens & speed (not synced) |
+| | Skydive (local-only) | Sessions, tasks, and duration; shares Codex weekly quota (not synced) |
 | **Quota-Only (Opt-In)** | Cursor, Zed, Sub2API, z.ai / GLM, QwenWork | Subscription quotas & account status (disabled by default) |
 
 <sub>* GitHub Copilot's local logs only confirm output tokens and premium request counts reliably (see [copilot-sdk#2834](https://github.com/github/copilot-sdk/issues/2834)), so TokenGlass displays Copilot as **Output only** without guessing input costs.</sub>
@@ -106,6 +108,8 @@ TokenGlass puts all three right in your macOS menu bar:
 TokenGlass checks GitHub Releases once per hour and shows a subtle prompt when a newer version is available — updates only download and install when you click **Upgrade**, verified with SHA-256 checksums.
 
 > **Upgrading from Tokei?** Your existing history ledger, settings, Keychain credentials, and multi-device sync repository carry over automatically. No data is lost.
+>
+> **Looking for Windows?** TokenGlass currently focuses on delivering the best native macOS 13+ experience. If you would like a Windows version, please let us know in [GitHub Discussions](https://github.com/ZhangJiShun/TokenGlass/discussions) or open an issue — we prioritize based on real demand.
 
 <details>
 <summary><strong>Build from source</strong> (macOS 13+, Swift 5.9+, no Xcode required)</summary>
@@ -203,7 +207,7 @@ TokenGlass multiplies local token counts (input, output, cache read, cache write
 For full methodology and field definitions, see [CALCULATION.md](CALCULATION.md), [CONTEXT.md](CONTEXT.md), and [docs/collector-spec/](docs/collector-spec/).
 
 <details>
-<summary><strong>Where TokenGlass reads local usage records</strong> (24 tool paths)</summary>
+<summary><strong>Where TokenGlass reads local usage records</strong> (local tool paths)</summary>
 
 | Tool | Local Record Location |
 |---|---|
@@ -229,6 +233,8 @@ For full methodology and field definitions, see [CALCULATION.md](CALCULATION.md)
 | Command Code | `~/.commandcode/projects/` |
 | Qoder Suite | QoderWork: `~/Library/Application Support/QoderWork/data/agents.db`; CLI: `~/.qoder/projects/`, CN: `~/.qoder-cn/projects/` |
 | Doubao Work | `~/Library/Application Support/DoubaoWork/` |
+| Muse Desktop | `~/Library/Caches/com.meta.endo/HatchEmbedDurableCache/chat-main-transcript.json` (opt-in) |
+| Skydive | `~/Library/Application Support/com.openai.sky.dive/Tasks/` |
 
 Most paths can be overridden with `TOKEI_*` environment variables — see [docs/collector-spec/](docs/collector-spec/).
 

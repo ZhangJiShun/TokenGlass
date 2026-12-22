@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 // 总览表盘下方的「弧形转盘」（2026-11-25 效果图 v9 定稿）：
-//   · 选中的工具永远在正中、最大；两边沿一段圆弧依次缩小变淡；首尾循环。
+//   · 选中的工具永远在正中、最大；两边沿一段圆弧依次缩小变淡；2 个工具左右互换，3 个及以上首尾循环。
 //   · 点两边的环 → 整盘沿弧转过去（无回弹的弹簧，速度连续）；按住左右拖，环跟着手走，松手按甩的速度落格。
 //   · 弧线：打开时从中间往两边画出；中段染当前工具色，转动时在两个工具色之间连续混色。
 //   · 表盘在点击 / 松手那一刻切换（拖动途中不切，避免整页反复重排）。
@@ -62,32 +62,19 @@ struct ArcToolCarousel: View {
         return tools.firstIndex(where: { $0.id == id }) ?? 0
     }
 
-    private static func mod(_ a: Int, _ n: Int) -> Int { ((a % n) + n) % n }
-
-    /// 第 j 个离中间几格（循环取最近的那一侧）。
-    static func offset(_ j: Int, phi: Double, n: Int) -> Double {
-        let half = Double(n) / 2
-        var o = (Double(j) - phi + half).truncatingRemainder(dividingBy: Double(n))
-        if o < 0 { o += Double(n) }
-        return o - half
-    }
-
     private func tap(_ j: Int) {
-        let o = Self.offset(j, phi: phi, n: n)
+        let o = ArcToolCarouselGeometry.offset(j, phi: phi, n: n)
         guard abs(o) > 0.5 else { return }
         withAnimation(Motion.carousel) { phi = phi.rounded() + o.rounded() }
         selectedID = tools[j].id
     }
 
-    /// 选中项在别处变了（如工具列表变化、恢复上次选择）：转到它那里，走最近的一侧。
+    /// 选中项在别处变了（如工具列表变化、恢复上次选择）：2 个工具左右直切，3 个及以上走最近的一侧。
     private func follow(selection: String, in list: [QuotaDialTool]) {
         let count = max(list.count, 1)
         let target = Self.selectedIndex(for: selection, in: list)
-        let current = Self.mod(Int(phi.rounded()), count)
-        guard target != current else { return }
-        var d = Self.mod(target - current, count)
-        if d > count / 2 { d -= count }
-        withAnimation(Motion.carousel) { phi = phi.rounded() + Double(d) }
+        guard let nextPhi = ArcToolCarouselGeometry.followTarget(currentPhi: phi, targetIndex: target, n: count) else { return }
+        withAnimation(Motion.carousel) { phi = nextPhi }
     }
 
     private var drag: some Gesture {
@@ -95,18 +82,20 @@ struct ArcToolCarousel: View {
             .onChanged { value in
                 let start = dragStart ?? phi
                 if dragStart == nil { dragStart = start }
+                let raw = start - Double(value.translation.width / Self.stepWidth)
                 var t = Transaction(); t.disablesAnimations = true
-                withTransaction(t) { phi = start - Double(value.translation.width / Self.stepWidth) }
+                withTransaction(t) { phi = ArcToolCarouselGeometry.clampDragPhi(raw, n: n) }
             }
             .onEnded { value in
                 let start = dragStart ?? phi
                 dragStart = nil
-                // 按「甩出去会停在哪」落格，一次最多跨两格。
-                let projected = start - Double(value.predictedEndTranslation.width / Self.stepWidth)
-                let target = min(phi + 2, max(phi - 2, projected)).rounded()
-                withAnimation(Motion.carousel) { phi = target }
-                let j = Self.mod(Int(target), n)
-                if tools.indices.contains(j) { selectedID = tools[j].id }
+                // 按「甩出去会停在哪」落格；2 个工具夹在 0...1，3 个及以上一次最多跨两格。
+                let result = ArcToolCarouselGeometry.dragEndTarget(
+                    start: start, phi: phi,
+                    predictedEndWidth: Double(value.predictedEndTranslation.width),
+                    stepWidth: Double(Self.stepWidth), n: n)
+                withAnimation(Motion.carousel) { phi = result.target }
+                if tools.indices.contains(result.index) { selectedID = tools[result.index].id }
             }
     }
 
@@ -121,31 +110,12 @@ struct ArcToolCarousel: View {
 // MARK: - 位置（一个连续转角驱动全部环：动画插值的是转角，所以环沿圆弧走，跨过两端的那个在看不见的位置换边）
 
 private enum ArcGeometry {
-    static let radius: CGFloat = 260
-    /// 中间那枚图标的圆心离顶边多高。
-    static let topY: CGFloat = 30
-    static let span: Double = 34
-    static let discBox: CGFloat = 44
-    // 离中间 0 / 1 / 2 / 2.5 格时的角度（度）、缩放、不透明度（v10 效果图 B 定稿）
-    static let angle: [Double] = [0, 15.5, 28.5, 34]
-    static let scale: [Double] = [1, 0.72, 0.56, 0.4]
-    static let alpha: [Double] = [1, 0.78, 0.46, 0]
-
-    /// 分段三次插值（每段两端斜率连续），大小和透明度变化没有「拐点」。
-    static func smooth(_ tab: [Double], _ a: Double) -> Double {
-        let a = min(a, 2.5)
-        let lo: Int, hi: Int, f: Double
-        if a <= 2 { lo = min(Int(a), 1); hi = lo + 1; f = a - Double(lo) } else { lo = 2; hi = 3; f = (a - 2) / 0.5 }
-        let t0 = tab[lo], t1 = tab[hi]
-        let m0 = lo > 0 ? (tab[lo + 1] - tab[lo - 1]) / 2 : 0
-        let m1 = hi < 3 ? (tab[hi + 1] - tab[hi - 1]) / 2 : (tab[3] - tab[2])
-        let f2 = f * f, f3 = f2 * f
-        return (2 * f3 - 3 * f2 + 1) * t0 + (f3 - 2 * f2 + f) * m0 + (-2 * f3 + 3 * f2) * t1 + (f3 - f2) * m1
-    }
+    static let discBox: CGFloat = CGFloat(ArcToolCarouselGeometry.discBox)
+    static let span: Double = ArcToolCarouselGeometry.span
 
     static func point(_ deg: Double, width: CGFloat) -> CGPoint {
-        let t = deg * .pi / 180
-        return CGPoint(x: width / 2 + radius * CGFloat(sin(t)), y: topY + radius - radius * CGFloat(cos(t)))
+        let pt = ArcToolCarouselGeometry.point(deg, width: Double(width))
+        return CGPoint(x: pt.x, y: pt.y)
     }
 }
 
@@ -166,12 +136,12 @@ private struct ArcCarouselLayout: ViewModifier, Animatable {
         ZStack(alignment: .top) {
             ArcTint(width: width, tint: tint(n: n), visible: appeared)
             ForEach(Array(tools.enumerated()), id: \.element.id) { j, tool in
-                let o = ArcToolCarousel.offset(j, phi: phi, n: n)
+                let o = ArcToolCarouselGeometry.offset(j, phi: phi, n: n)
                 let a = abs(o)
-                let deg = ArcGeometry.smooth(ArcGeometry.angle, a) * (o < 0 ? -1 : 1)
+                let deg = ArcToolCarouselGeometry.smooth(ArcToolCarouselGeometry.angle, a) * (o < 0 ? -1 : 1)
                 let p = ArcGeometry.point(deg, width: width)
-                let s = ArcGeometry.smooth(ArcGeometry.scale, a)
-                let alpha = min(1, max(0, ArcGeometry.smooth(ArcGeometry.alpha, a)))
+                let s = ArcToolCarouselGeometry.smooth(ArcToolCarouselGeometry.scale, a)
+                let alpha = ArcToolCarouselGeometry.itemOpacity(distance: a, n: n)
                 CarouselIcon(tool: tool, badgeAlpha: min(1, max(0, (1.7 - a) / 0.7)), glow: max(0, 1 - a))
                     .scaleEffect(appeared ? s : s * 0.6)
                     .opacity(appeared ? alpha : 0)
@@ -189,9 +159,8 @@ private struct ArcCarouselLayout: ViewModifier, Animatable {
     /// 弧线中段的颜色：按转到一半的比例，在相邻两个工具色之间混色。
     private func tint(n: Int) -> Color {
         guard !tools.isEmpty else { return Theme.tTertiary }
-        let i0 = Int(floor(phi)), f = phi - floor(phi)
-        let a = tools[((i0 % n) + n) % n].tint, b = tools[(((i0 + 1) % n) + n) % n].tint
-        return ArcColor.mix(a, b, f)
+        let blend = ArcToolCarouselGeometry.tintBlend(phi: phi, n: n)
+        return ArcColor.mix(tools[blend.first].tint, tools[blend.second].tint, blend.fraction)
     }
 }
 

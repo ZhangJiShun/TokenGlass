@@ -93,6 +93,8 @@ class JsonShellTests(Isolated):
         with frozen_clock():
             new = shell.build(SCANNERS, local_only=True, cache_dir=self.cache)
         new.pop("_meta")   # 有意差别：新采集器多一个 _meta
+        self.assertEqual(new.pop("muse"), {"available": False, "enabled": False})   # 新增纯本机工具，默认关
+        self.assertEqual(new.pop("skydive"), {"available": False})                  # 新增纯本机工具
         expected = sample("json_local_only")
         self.assertEqual(differences(expected, new), [])
         self.assertEqual(expected["claude"]["q5"], None)   # 空形状：键在，值是 null
@@ -392,8 +394,11 @@ class PricingTests(Isolated):
 
     def test_openai_page_parses_to_the_recorded_prices(self):
         page = open(OPENAI_PAGE, encoding="utf-8").read()
-        self.assertEqual(differences(sample("openai_page_prices"), pricing_update.parse_openai_page(page)), [])
-        self.assertEqual(len(pricing_update.parse_openai_page(page)), 4)
+        parsed = pricing_update.parse_openai_page(page)
+        self.assertEqual(parsed["openai/gpt-9.1-terra"].pop("service_tiers"),
+                         {"fast": {"in": 2.0, "out": 10.0, "cache_read": 0.1, "cache_write": 0.0}})
+        self.assertEqual(differences(sample("openai_page_prices"), parsed), [])
+        self.assertEqual(len(parsed), 4)
 
     def test_changed_or_truncated_openai_page_is_refused(self):
         page = open(OPENAI_PAGE, encoding="utf-8").read()
@@ -432,7 +437,10 @@ class PricingTests(Isolated):
         page = open(OPENAI_PAGE, "rb").read()
         line = pricing_update.update_openai(fetch=lambda: page, now=1_800_000_000)
         recorded = sample("openai_official_update")
-        self.assertEqual(differences(recorded, {"file": json.load(open(pricing_update.official_path())), "line": line}), [])
+        saved = json.load(open(pricing_update.official_path()))
+        self.assertEqual(saved["models"]["openai/gpt-9.1-terra"].pop("service_tiers"),
+                         {"fast": {"in": 2.0, "out": 10.0, "cache_read": 0.1, "cache_write": 0.0}})
+        self.assertEqual(differences(recorded, {"file": saved, "line": line}), [])
         self.assertEqual(line, "已核对 4 个 OpenAI 官方模型价格")
 
     def test_update_prices_records_state_and_exit_codes(self):

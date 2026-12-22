@@ -207,6 +207,12 @@ extension PanelRoot {
         setQwenWorkQuotaEnabled(enabled)
     }
 
+    /// 启动时同步 Muse 桌面版采集开关（默认关）。
+    static func syncMuseConfigOnLaunch() {
+        let enabled = UserDefaults.standard.object(forKey: "showMuse") as? Bool ?? false
+        SyncManager.setMuseEnabled(enabled)
+    }
+
     /// 新 Provider 默认关闭；Antigravity 跟随现有 Gemini / Antigravity 卡片开关。
     static func syncProviderQuotaConfigOnLaunch() {
         let defaults = UserDefaults.standard
@@ -456,7 +462,7 @@ extension PanelRoot {
                          "zcode", "mimocode", "openclaw", "pi", "workbuddy", "workbuddy_ai",
                          "codebuddy",
                          "deepseek_harness",
-                         "opencode", "qwencode", "qwenwork", "kimicode", "musecode", "cmdcode", "copilot", "prime_agent",
+                         "opencode", "qwencode", "qwenwork", "kimicode", "muse", "musecode", "skydive", "cmdcode", "copilot", "prime_agent",
                          "devin", "minimax"]
                 .filter { json[$0] != nil }
                 .joined(separator: ",")

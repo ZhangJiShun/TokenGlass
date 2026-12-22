@@ -204,7 +204,9 @@ struct PanelRoot: View {
     @AppStorage("showQwenCode") var showQwenCode = true
     @AppStorage("showQwenWork") var showQwenWork = true
     @AppStorage("showKimiCode") var showKimiCode = true
+    @AppStorage("showMuse") var showMuse = false
     @AppStorage("showMuseCode") var showMuseCode = true
+    @AppStorage("showSkydive") var showSkydive = true
     @AppStorage("showCmdCode") var showCmdCode = true
     @AppStorage("showCopilot") var showCopilot = true
     @AppStorage("showDevin") var showDevin = true
@@ -255,8 +257,8 @@ struct PanelRoot: View {
             zcode: showZcode, mimocode: showMimoCode, openclaw: showOpenClaw, pi: showPi,
             primeAgent: showPrimeAgent, workbuddy: showWorkBuddy, workbuddyAI: showWorkBuddyAI,
             codebuddy: showCodeBuddy, deepseekHarness: showDeepSeekHarness, opencode: showOpenCode,
-            qwencode: showQwenCode, kimicode: showKimiCode, musecode: showMuseCode,
-            cmdcode: showCmdCode, copilot: showCopilot, devin: showDevin, minimax: showMiniMax
+            qwencode: showQwenCode, kimicode: showKimiCode, muse: showMuse, musecode: showMuseCode,
+            skydive: showSkydive, cmdcode: showCmdCode, copilot: showCopilot, devin: showDevin, minimax: showMiniMax
         )
         return flags
     }
@@ -1001,7 +1003,7 @@ struct PanelRoot: View {
             HStack(spacing: 2) {
                 // 提醒中心：订阅快到期等要处理的事都在这里（2026-12-06 效果图 v2）。
                 ReminderBellButton(usage: store.usage, open: $reminderOpen)
-                // 「快捷」：原来的亮度、清洁键盘、擦屏幕、换主显示器 4 个按钮收进这一个弹层（见 BrightnessPopover.swift）。
+                // 「快捷」：亮度/音量滑块，以及换主显示器、清洁键盘、擦屏幕、重启程序坞、防休眠（见 BrightnessPopover.swift）。
                 ToolbarIconButton(icon: "slider.horizontal.3", active: brightnessOpen) {
                     withAnimation(brightnessOpen ? Motion.popoverClose : Motion.popoverOpen) {
                         brightnessOpen.toggle()
@@ -1196,8 +1198,12 @@ struct PanelRoot: View {
             card("kimicode", "Kimi Code", showKimiCode,
                  active: kimiR.sessionCount > 0 || u.kimicodeStat.hasQuota || u.kimicodeStat.hasStaleQuota,
                  tint: Theme.kimicode, AnyView(kimiCodeBlock(u.kimicodeStat, kimiR))),
+            card("muse", L("Muse 桌面版"), showMuse, active: showMuse && u.museStat.hasAnyActivity,
+                 tint: Theme.muse, AnyView(museBlock(u.museStat, u.museStat.periods.get(range)))),
             plain("musecode", "Muse Code", showMuseCode, u.musecodeStat.periods.get(range),
                   tint: Theme.musecode, reasonInOutput: true),
+            card("skydive", "Skydive", showSkydive, active: u.skydiveStat.hasAnyActivity,
+                 tint: Theme.skydive, AnyView(skydiveBlock(u.skydiveStat, u.skydiveStat.periods.get(range), codex: u.codexStat))),
             plain("cmdcode", "Command Code", showCmdCode, u.cmdcodeStat.periods.get(range), tint: Theme.cmdcode),
             card("copilot", "GitHub Copilot", showCopilot, active: copilotR.sessionCount > 0 || copilotR.creditPoints > 0,
                  tint: Theme.copilot, AnyView(copilotOutputBlock(copilotR))),

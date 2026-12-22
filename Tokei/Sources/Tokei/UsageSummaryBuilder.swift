@@ -9,7 +9,7 @@ struct ToolVisibilitySet: Equatable {
     var hermes = true, zcode = true, mimocode = true, openclaw = true
     var pi = true, primeAgent = true, workbuddy = true, workbuddyAI = true
     var codebuddy = true, deepseekHarness = true, opencode = true, qwencode = true
-    var kimicode = true, musecode = true, cmdcode = true, copilot = true
+    var kimicode = true, muse = false, musecode = true, skydive = true, cmdcode = true, copilot = true
     var devin = true, minimax = true
 
     static let allVisible = ToolVisibilitySet()
@@ -55,11 +55,11 @@ enum UsageDigestBuilder {
         var input = 0, output = 0, cacheRead = 0, cacheWrite = 0, reason = 0
     }
 
-    /// 账号级数据（Cursor、z.ai）和本机工具会重复，不进合计。
-    private static let accountLevelIDs: Set<String> = ["cursor", "zai"]
+    /// 账号级数据（Cursor、z.ai）以及纯本机独立口径工具（Muse 桌面版、Skydive）不进合计，避免重复计数或口径混杂。
+    private static let excludedFromTallyIDs: Set<String> = ["cursor", "zai", "muse", "skydive"]
 
     static func tally(of lines: [ToolRow]) -> Tally {
-        let counted = lines.filter { !accountLevelIDs.contains($0.id) }
+        let counted = lines.filter { !excludedFromTallyIDs.contains($0.id) }
         func sum(_ key: KeyPath<ToolRow, Int?>) -> Int { counted.reduce(0) { $0 + ($1[keyPath: key] ?? 0) } }
         func money(_ key: KeyPath<ToolRow, Double?>) -> Double { counted.reduce(0) { $0 + ($1[keyPath: key] ?? 0) } }
         return Tally(cost_cny: money(\.cost_cny), cost: money(\.cost),
@@ -192,6 +192,9 @@ enum UsageDigestBuilder {
         // 卡片刻意不显示 Kimi 的成本，汇总和分享图里也不能凭空冒出一个数。
         plain(\.kimicode, "kimicode", "Kimi Code", TokenPolicy(cost: false)) { $0.kimicodeStat.periods },
         plain(\.musecode, "musecode", "Muse Code", TokenPolicy(reasonInsideOutput: true)) { $0.musecodeStat.periods },
+        // Muse 桌面版和 Skydive 是纯本机统计，不参加多设备汇总或估算成本。
+        one(\.muse) { u, k in museLine(u.museStat, k) },
+        one(\.skydive) { u, k in skydiveLine(u.skydiveStat, k) },
         plain(\.cmdcode, "cmdcode", "Command Code") { $0.cmdcodeStat.periods },
         one(\.copilot) { u, k in copilotLine(u.copilotStat.periods.get(k)) },
         plain(\.devin, "devin", "Devin") { $0.devinStat.periods },
@@ -258,6 +261,22 @@ enum UsageDigestBuilder {
                     cacheRead: positive(account.cacheReadTokens), cacheWrite: positive(account.cacheWriteTokens),
                     reason: positive(account.reasoningTokens), hit: positive(account.cacheHitRate),
                     extra: local.turnCount > 0 ? L("%@ 条消息", local.turnCount) : nil)
+    }
+
+    private static func museLine(_ stat: MuseReport, _ range: TimeSpan) -> ToolRow? {
+        let r = stat.periods.get(range)
+        guard r.hasUsage else { return nil }
+        return ToolRow(id: "muse", name: L("Muse 桌面版"), tokens: r.totalTokens,
+                       input: r.input, output: r.output,
+                       extra: r.count > 0 ? L("%@ 条有效回复", r.count) : nil)
+    }
+
+    private static func skydiveLine(_ stat: SkydiveReport, _ range: TimeSpan) -> ToolRow? {
+        let r = stat.periods.get(range)
+        guard r.hasActivity else { return nil }
+        return ToolRow(id: "skydive", name: "Skydive", sessions: r.sessions,
+                       extra: r.tasks > 0 ? L("%@ 个任务", r.tasks) : nil,
+                       activityLabel: L("会话"))
     }
 
     /// Doubao Work 没有 token，只看活动：有活动才出现。

@@ -104,8 +104,12 @@ public enum ToolRegistry {
               showKey: "showQwenWork", defaultVisible: true, rgb: .init(r: 0.24, g: 0.72, b: 0.68)),
         .init(id: "kimicode", aliases: ["Kimi Code"], displayName: "Kimi Code",
               showKey: "showKimiCode", defaultVisible: true, rgb: .init(r: 0.20, g: 0.78, b: 0.66)),
+        .init(id: "muse", aliases: ["Muse", "Muse Desktop"], displayName: "Muse 桌面版", // l10n-ignore
+              showKey: "showMuse", defaultVisible: false, rgb: .init(r: 0.15, g: 0.39, b: 0.92)),
         .init(id: "musecode", aliases: ["Muse Code"], displayName: "Muse Code",
               showKey: "showMuseCode", defaultVisible: true, rgb: .init(r: 0.10, g: 0.42, b: 0.92)),
+        .init(id: "skydive", aliases: ["Skydive"], displayName: "Skydive",
+              showKey: "showSkydive", defaultVisible: true, rgb: .init(r: 0.06, g: 0.61, b: 0.56)),
         .init(id: "cmdcode", aliases: ["Command Code"], displayName: "Command Code",
               showKey: "showCmdCode", defaultVisible: true, rgb: .init(r: 0.22, g: 0.68, b: 0.32)),
         .init(id: "copilot", aliases: ["GitHub Copilot"], displayName: "GitHub Copilot",

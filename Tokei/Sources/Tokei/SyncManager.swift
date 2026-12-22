@@ -120,6 +120,11 @@ extension SyncManager {
         writeFlag("doubaowork_quota_enabled", enabled)
     }
 
+    /// Muse 桌面版，默认关闭；开了也只读本机主聊天缓存，不留正文、不参与同步。
+    @discardableResult static func setMuseEnabled(_ enabled: Bool) -> Bool {
+        writeFlag("muse_enabled", enabled)
+    }
+
     @discardableResult static func setProviderQuotaEnabled(_ provider: String, enabled: Bool) -> Bool {
         SyncSettingsFile.setProviderQuotaEnabled(provider, enabled)
     }

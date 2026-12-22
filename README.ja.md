@@ -60,13 +60,14 @@
 | カテゴリ | ツール | 取得できる情報 |
 |---|---|---|
 | **主要ツール** | Claude Code | トークン、コスト、モデル、プロジェクト；5時間 / 週間クオータ、複数アカウント |
-| | Codex（CLI / Desktop） | トークン、コスト、モデル、プロジェクト；クオータ、リセットカード、Reserve |
+| | Codex（CLI / Desktop） | トークン、サービスティア別コスト、モデル、プロジェクト；クオータ、リセットカード、Reserve |
 | | Gemini CLI / Antigravity | トークン、思考トークン、コスト、モデル；ローカル Antigravity クオータ |
 | | Grok Build / Grok Bot | トークン、コスト、モデル、速度；任意の公式クオータ・イベント取得 |
 | | GitHub Copilot | 出力トークン（推論含む）、プレミアムリクエスト数、モデル、プロジェクト（`Output only`）* |
 | | Devin | トークン、コスト、モデル；日次 / 週次クオータ |
 | **その他エージェント** | OpenCode, Kimi Code, Qwen Code, MiniMax Code, DeepSeek Harness, WorkBuddy / AI, CodeBuddy Code | トークン、コスト、モデル、一部クオータ |
 | | Hermes, Pi, Prime Agent, OpenClaw, ZCode, MiMoCode, Muse Code, Command Code, Qoder, Doubao Work | トークン、コスト、モデル、セッション数など |
+| | Muse Desktop（初期オフ・ローカルのみ） / Skydive（ローカルのみ） | トークン・速度（Muse）、セッション・タスク・時間（Skydive、同期対象外） |
 | **クオータのみ（初期オフ）** | Cursor, Zed, Sub2API, z.ai / GLM, QwenWork | サブスク残量・アカウント状態 |
 
 <sub>* Copilot のローカルログは出力トークンとリクエスト数のみ信頼できるため、`Output only` として表示します。</sub>
@@ -82,6 +83,8 @@
    ```
 
 旧版の **Tokei** からアップデートする場合も、履歴台帳・設定・キーチェーンのキー・同期設定はそのまま引き継がれます。
+
+> **Windows 版をお探しの方へ：** 現在は macOS 13+ のネイティブ体験に集中しています。Windows 版をご希望の方は [GitHub Discussions](https://github.com/ZhangJiShun/TokenGlass/discussions) または Issue でお知らせください。要望に応じて検討します。
 
 <details>
 <summary><strong>ソースコードからビルド</strong>（macOS 13+ / Swift 5.9+）</summary>

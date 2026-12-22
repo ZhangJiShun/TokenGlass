@@ -39,7 +39,7 @@
 模型行（`ClaudeModelRow`）：`name, in, out, cr, cw, cost, pin, pout` **必**；`pcr, web_searches, web_fetches` **可**。
 
 ### Codex（`CodexSpan`）
-`hit, in, cached, out, reason, cost, sessions` **默 0**，`models` **默 []**，`perf` **宽**。token 合计 = in+cached+out；「有用量」= 会话或任一计数 > 0（账本里会话删了 token 还在）。
+`hit, in, cached, out, reason, cost, sessions` **默 0**，`models` **默 []**，`perf` **宽**，`tiers`（`[String: CodexTierEntry]?`）**宽**。`CodexTierEntry`：`tokens, cost, count` 均 **宽默 0**（按标准 / 快 / 极速服务档位统计）。token 合计 = in+cached+out；「有用量」= 会话或任一计数 > 0（账本里会话删了 token 还在）。
 
 ### Gemini（`GeminiSpan`）
 `hit, in, out, cached, thoughts, cost, models, sessions` **必**；`perf` **可**。模型行 `name, in, out, cached, thoughts, cost, pin, pout` **必**，`pcr` **可**。
@@ -64,6 +64,10 @@
 
 ### 通用模型行（`TokenModelRow`）
 `name` **必**；`model_id, tokens, cost_cny, pref` **可**；`in, out, cr, cw, reason, cost, credits, pin, pout, pcr` **默 0**。行的身份是 `model_id`，没有就用 `name`。
+
+### Muse 桌面版（`MuseSpan`）与 Skydive（`SkydiveSpan`）
+- `MuseSpan`：`input, output, count` **宽默 0**，`tps, ttft_ms` **宽**。token 合计 = input+output；「有用量」= count > 0 或 token 合计 > 0。
+- `SkydiveSpan`：`sessions, seconds, tasks` **宽默 0**；「有活动」= 任一项 > 0。
 
 ### Doubao Work（`DoubaoWorkSpan`）
 `sessions` **宽 0**（负数按 0），`session_ids` **宽**。会话 ID 必须全是 64 位十六进制才保留，转小写、去重、排序；有一个不合格就整列丢掉（nil = 不知道是哪些会话）。
@@ -102,6 +106,8 @@
 | `GrokBotReport` | `ranges`（Qoder 区间）**宽 空表**，`quota` **宽 空额度** |
 | `DevinReport`（MiniMax 同形） | `ranges`（通用区间）**宽 空表**，`quota` **宽 空额度**；两半互不兜底 |
 | `DoubaoWorkReport` | `ranges` **宽 空表**，`source, updated, quota` **宽** |
+| `MuseReport` | `available, enabled` **宽默 false**，`usage_off, snapshot_total, snapshot_time` **宽**，`ranges`（`MuseSpans`）**宽**（默认关闭，仅本机，不进同步） |
+| `SkydiveReport` | `available, partial` **宽默 false**，`ranges`（`SkydiveSpans`）**宽**（仅本机，不进同步） |
 
 ## 6. 额度类
 
@@ -144,6 +150,7 @@
 | `qoder` | **宽 空 Qoder Desktop 表** |
 | `qwenwork` | **宽 空** |
 | `devin, minimax` | **宽 空** |
+| `muse, skydive` | **宽 空**（仅本机展示，不参与多设备同步） |
 
 实现约束（性能，不是接口）：
 

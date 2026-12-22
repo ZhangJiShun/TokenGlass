@@ -20,7 +20,7 @@ class ProjectRulesTests(unittest.TestCase):
     def test_agent_docs_have_no_broken_local_links(self):
         """根指令及可选 REVIEW.md 若引用仓库内文件或目录路径，目标必须真实存在。"""
         path_pat = re.compile(
-            r"(?:`|\()((?:docs|scripts|tests|Tokei)/[A-Za-z0-9_./-]+|(?:REVIEW\.md|CONTEXT\.md|usage\.30s\.py|release\.sh))(?=`|\))"
+            r"(?:`|\()((?:docs|scripts|tests|Tokei|collector|skills)/[A-Za-z0-9_./-]+|(?:REVIEW\.md|CONTEXT\.md|CALCULATION\.md|CONTRIBUTING\.md|README(?:\.[A-Za-z-]+)?\.md|install\.sh|tokei-collector-skill\.md))(?=`|\))"
         )
         broken = []
         for doc_name in ("AGENTS.md", "REVIEW.md"):

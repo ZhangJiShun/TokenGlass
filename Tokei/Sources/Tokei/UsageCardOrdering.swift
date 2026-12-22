@@ -50,10 +50,12 @@ enum ToolCardSorting {
                 let r = u.copilotStat.periods.get(k)
                 return r.outputTokens + r.reasoningTokens
             },
+            "muse": { $0.museStat.periods.get($1).totalTokens },
             "musecode": { u, k in
                 let r = u.musecodeStat.periods.get(k)
                 return r.inputTokens + r.outputTokens + r.cacheReadTokens + r.cacheWriteTokens
             },
+            "skydive": { _, _ in 0 },   // 只统计时长与任务数，没有 token 总量
             "zcode": { everything($0.zcodeStat.periods.get($1)) },
             "mimocode": { everything($0.mimocodeStat.periods.get($1)) },
             "pi": { everything($0.piStat.periods.get($1)) },

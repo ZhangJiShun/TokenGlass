@@ -13,9 +13,9 @@ from datetime import timedelta
 from .core import paths
 from .core.timeutil import Ranges
 
-# 同步快照里不带的顶层键：账号级额度（可能含邮箱、登录名）
-ACCOUNT_TOOLS = ("cursor", "zed", "sub2api", "zai", "antigravity")
-LOCAL_QUOTA_ERRORS = ("antigravity_quota", "opencode_go_quota")
+# 同步快照里不带的顶层键：账号级额度（可能含邮箱、登录名）和纯本机工具
+ACCOUNT_TOOLS = ("cursor", "zed", "sub2api", "zai", "antigravity", "muse", "skydive")
+LOCAL_QUOTA_ERRORS = ("antigravity_quota", "opencode_go_quota", "muse", "skydive")
 QUOTA_INSIDE_TOOL = ("devin", "minimax", "opencode")
 CLAUDE_ACCOUNT_KEYS = ("accounts", "email", "account", "org")
 KIMI_QUOTA_KEYS = ("p5", "pw", "r5", "rw", "q_updated", "p5_stale", "pw_stale", "plan")

@@ -94,14 +94,16 @@ struct BrightnessLayer: ViewModifier {
 
 // MARK: - 快捷弹层本体（标题栏「快捷」按钮；2026-11-16 效果图 v11）
 
-/// 原来标题栏的 4 个硬件按钮（亮度、清洁键盘、擦屏幕、换主显示器）收进这一层，再加防休眠开关。
-/// 每一项都调原来的对象和方法：亮度/音量走 `BrightnessModel`，换主屏走 `MainDisplay.swap()`，
-/// 防休眠走 `KeepAwake.start/stop`，清洁键盘 `KeyboardLock.lock()`，擦屏幕 `WipeScreen.start()`。
+/// 原来标题栏的 4 个硬件按钮（亮度、清洁键盘、擦屏幕、换主显示器）收进这一层，再加重启程序坞与防休眠开关。
+/// 每一项都调各自的对象和方法：亮度/音量走 `BrightnessModel`，换主屏走 `MainDisplay.swap()`，
+/// 清洁键盘 `KeyboardLock.lock()`，擦屏幕 `WipeScreen.start()`，重启程序坞走 `DockRestarter.restart()`，
+/// 防休眠走 `KeepAwake.start/stop`。
 struct QuickPopover: View {
     static let width: CGFloat = 252
     @ObservedObject var model: BrightnessModel
     @ObservedObject var mainDisplay: MainDisplay
     @ObservedObject var keepAwake: AwakeHold
+    @ObservedObject var dock: DockRestarter = .shared
     var store: Store
     var awakeMinutes: Int
     var brightnessEnabled: Bool
@@ -110,13 +112,33 @@ struct QuickPopover: View {
 
     private var showBrightness: Bool { brightnessEnabled && model.availability == .available }
 
+    private var dockIcon: String {
+        switch dock.outcome {
+        case .done: return "checkmark"
+        case .failed: return "exclamationmark.triangle"
+        case nil: return "dock.rectangle"
+        }
+    }
+
+    private var dockTitle: String {
+        switch dock.outcome {
+        case .done: return L("程序坞已重启")
+        case .failed: return L("没能重启程序坞，请稍后再试")
+        case nil: return L("重启程序坞")
+        }
+    }
+
+    private var dockTint: Color {
+        dock.outcome == .failed ? Theme.warnOrange : QuickTile.activeGreen
+    }
+
     var body: some View {
         VStack(spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
                 Text(L("快捷"))
                     .ink(12.5, Theme.tPrimary, weight: .bold)
                 Spacer(minLength: 0)
-                // 2026-11-18 效果图 E：4 个动作收成标题行右侧的小圆钮，底部不再占一整行。
+                // 标题行右侧的小圆钮：与「小工具」页保持同序，防休眠绿色开关稳在最右。
                 HStack(spacing: 4) {
                     if mainDisplay.available && mainDisplay.items.count == 2 {
                         QuickTile(icon: "rectangle.2.swap", title: L("换主显示器"), on: false) { mainDisplay.swap() }
@@ -126,6 +148,10 @@ struct QuickPopover: View {
                     }
                     QuickTile(icon: "display", title: L("擦屏幕"), on: false) {
                         close(); store.wipeScreen.start()
+                    }
+                    QuickTile(icon: dockIcon, title: dockTitle, on: dock.outcome != nil,
+                              tint: dockTint, disabled: dock.running) {
+                        dock.restart()
                     }
                     QuickTile(icon: "cup.and.saucer", title: L("防休眠"), on: keepAwake.active) {
                         if keepAwake.active { keepAwake.stop() }
@@ -164,29 +190,34 @@ struct QuickPopover: View {
     }
 }
 
-/// 标题行里的小圆钮：只放图标、平时无底，名称靠悬停提示；开着的（防休眠）整钮变绿。
+/// 标题行里的小圆钮：只放图标、平时无底，名称靠悬停提示；激活或操作反馈态时整钮着色。
 private struct QuickTile: View {
+    static let activeGreen = Color(red: 0.2, green: 0.78, blue: 0.35)
+
     var icon: String
     var title: String
     var on: Bool
+    var tint: Color = Self.activeGreen
+    var disabled: Bool = false
     var action: () -> Void
     @State private var hover = false
 
     var body: some View {
-        let green = Color(red: 0.2, green: 0.78, blue: 0.35)
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: Theme.fontSize(11.5), weight: .regular))
-                .foregroundStyle(on ? green : Theme.tPrimary)
+                .foregroundStyle(on ? tint : Theme.tPrimary)
+                .opacity(disabled ? 0.45 : 1)
                 .frame(width: 26, height: 26)
-                // 平时不画底：只有悬停时浮出一层淡底，防休眠开着时变绿底。
-                .background(Circle().fill(on ? green.opacity(0.18)
-                                             : Color(light: Color.black.opacity(hover ? 0.07 : 0),
-                                                     dark: Color.white.opacity(hover ? 0.14 : 0))))
-                .overlay(Circle().strokeBorder(on ? green.opacity(0.45) : Color.clear, lineWidth: 0.5))
+                // 平时不画底：只有悬停时浮出一层淡底，激活/反馈态时着淡底与细描边。
+                .background(Circle().fill(on ? tint.opacity(0.18)
+                                             : Color(light: Color.black.opacity(hover && !disabled ? 0.07 : 0),
+                                                     dark: Color.white.opacity(hover && !disabled ? 0.14 : 0))))
+                .overlay(Circle().strokeBorder(on ? tint.opacity(0.45) : Color.clear, lineWidth: 0.5))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
         .help(title)
         .accessibilityLabel(title)
         .onHover { hover = $0 }

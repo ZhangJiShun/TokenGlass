@@ -34,6 +34,13 @@ class UpstreamWatchPanelTests(unittest.TestCase):
         settings = (SRC / "PanelView+Settings.swift").read_text(encoding="utf-8")
         self.assertIn("if let report = UpstreamWatchReport.load() { settingsUpstreamSection(report)", settings)
 
+    def test_reminder_center_integrates_actionable_report(self):
+        reminder = (SRC / "ReminderCenterView.swift").read_text(encoding="utf-8")
+        self.assertIn("UpstreamWatchStore.shared", reminder)
+        self.assertIn("guard let report, report.followCount > 0 else { return nil }", reminder)
+        self.assertIn("upstreamUnreadRow(report)", reminder)
+        self.assertIn("upstreamReadRow(report)", reminder)
+
 
 class UpstreamWatchScriptTests(unittest.TestCase):
     def test_finish_archives_report_and_records_state(self):

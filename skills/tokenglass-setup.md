@@ -25,7 +25,7 @@ command -v python3 >/dev/null && echo "✅ python3" || echo "❌ python3"
 command -v gh >/dev/null && echo "✅ gh CLI" || echo "⚠️ 没装 gh CLI（可选，不装就手动建仓库）"
 [ -d ~/.tokei/sync/.git ] && echo "✅ 同步仓库已在本机" || echo "⏳ 同步仓库还没配置"
 [ -f ~/.tokei/config.json ] && echo "✅ 本机配置已存在" || echo "⏳ 本机还没配置"
-crontab -l 2>/dev/null | grep -q tokei && echo "✅ 已有定时任务" || echo "⏳ 还没有定时任务"
+crontab -l 2>/dev/null | grep -Eq 'tokei-sync\.sh|tokei/sync\.sh' && echo "✅ 已有定时任务" || echo "⏳ 还没有定时任务"
 ```
 
 没有 git 或 python3，先让用户装好再继续。
@@ -77,27 +77,67 @@ printf '{\n  "device_id": "%s",\n  "sync_dir": "~/.tokei/sync",\n  "auto_sync": 
 echo "✅ 配置已写好，设备名：$DEVICE_NAME"
 ```
 
-### 第 5 步：登记定时任务（只有 Linux 和远程服务器需要）
+### 第 5 步：写入安全同步脚本并登记定时任务（只有 Linux 和远程服务器需要）
 
-Mac 上由 TokenGlass.app 负责采集，直接跳过这一步。
+Mac 上由 TokenGlass.app 负责采集，直接跳过这一步。脚本与 `install.sh` 一致：只提交本机 `<设备名>.json`，仓库里有其他改动立即停止不上传、不覆盖，并带 `flock` 防并发和 `fetch + rebase + push` 重试。
 
 ```bash
-(crontab -l 2>/dev/null; echo '*/30 * * * * cd ~/.tokei/sync && python3 ~/.tokei/tokei-collector.pyz --json >/dev/null && git pull -q && git add -A && git diff --cached --quiet || git commit -qm sync && git push -q') | crontab -
-echo "✅ 定时任务已登记：每 30 分钟采集并推送一次"
+cat > ~/.tokei/tokei-sync.sh <<'TOKEI_SYNC_SCRIPT_EOF'
+#! /usr/bin/env bash
+# 只提交本机的快照文件；同步仓库里出现任何别的改动就停下，不上传也不覆盖。
+set -o errexit -o nounset -o pipefail
+tokei_home="$HOME/.tokei"
+cd "$tokei_home/sync"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$tokei_home/sync.lock"
+    flock -n 9 || exit 0
+fi
+device_id=$(python3 -I -c 'import json,os;print(json.load(open(os.path.expanduser("~/.tokei/config.json"))).get("device_id",""))')
+[ -n "$device_id" ] || { echo "Tokei sync: config.json 缺少 device_id" >&2; exit 1; }
+device_file="$device_id.json"
+stop_if_other_changes() {
+    local others
+    others=$(git -c core.quotePath=false status --porcelain=v1 --untracked-files=all -- . ":(exclude,literal)$device_file")
+    if [ -n "$others" ]; then
+        echo "Tokei sync: 同步仓库有本机快照以外的改动，已停止（未提交、未覆盖）：" >&2
+        echo "$others" >&2
+        exit 1
+    fi
+}
+stop_if_other_changes
+python3 "$tokei_home/tokei-collector.pyz" --json >/dev/null
+[ -f "$device_file" ] || { echo "Tokei sync: 没有生成本机快照 $device_file" >&2; exit 1; }
+stop_if_other_changes
+git add -- ":(literal)$device_file"
+git diff --cached --quiet || git commit -q --only -m "tokei sync $device_id" -- ":(literal)$device_file"
+for attempt in 1 2 3
+do
+    git fetch -q origin main
+    if ! git rebase -q origin/main; then
+        git rebase --abort 2>/dev/null || true
+        exit 1
+    fi
+    git push -q origin HEAD:main && exit 0
+    sleep "$attempt"
+done
+echo "Tokei sync: 推送重试 3 次仍然失败" >&2
+exit "1"
+TOKEI_SYNC_SCRIPT_EOF
+chmod 755 ~/.tokei/tokei-sync.sh
+{ crontab -l 2>/dev/null | grep -Ev 'tokei-sync\.sh|tokei/sync\.sh' || true; echo '*/30 * * * * ~/.tokei/tokei-sync.sh >> ~/.tokei/sync.log 2>&1'; } | crontab -
+echo "✅ 定时任务已登记：每 30 分钟采集并安全推送一次"
 ```
 
 ### 第 6 步：手动跑一遍确认
 
 ```bash
-# 先采集一次
-cd ~/.tokei/sync && python3 ~/.tokei/tokei-collector.pyz --json >/dev/null 2>&1
+# 先用安全同步脚本跑一次（只提交本机快照文件）
+bash ~/.tokei/tokei-sync.sh
 
 # 看本机的数据文件有没有生成
 DEVICE_NAME=$(python3 -I -c 'import json,os;print(json.load(open(os.path.expanduser("~/.tokei/config.json")))["device_id"])')
 [ -f ~/.tokei/sync/${DEVICE_NAME}.json ] && echo "✅ 数据文件已生成" || echo "❌ 没找到数据文件"
 
-# 提交并推送
-cd ~/.tokei/sync && git add -A && git diff --cached --quiet || git commit -m "同步 $DEVICE_NAME" && git push
 printf '\n═══ 配置完成 ═══\n  本机: %s\n' "$DEVICE_NAME"
 for f in ~/.tokei/sync/*.json; do
     [ -e "$f" ] && echo "  📱 $(basename "$f" .json)"

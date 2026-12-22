@@ -130,11 +130,15 @@ typealias HermesSpans = SpanTable<HermesSpan>
 typealias OpenClawSpans = SpanTable<OpenClawSpan>
 typealias TokenUsageSpans = SpanTable<TokenUsageSpan>
 typealias DoubaoWorkSpans = SpanTable<DoubaoWorkSpan>
+typealias MuseSpans = SpanTable<MuseSpan>
+typealias SkydiveSpans = SpanTable<SkydiveSpan>
 
 extension QoderSpan: EmptyablePeriod { static var blank: QoderSpan { QoderSpan() } }
 extension QoderIdeSpan: EmptyablePeriod { static var blank: QoderIdeSpan { QoderIdeSpan() } }
 extension TokenUsageSpan: EmptyablePeriod { static var blank: TokenUsageSpan { TokenUsageSpan() } }
 extension DoubaoWorkSpan: ForgivingPeriod { static var blank: DoubaoWorkSpan { DoubaoWorkSpan() } }
+extension MuseSpan: ForgivingPeriod { static var blank: MuseSpan { MuseSpan() } }
+extension SkydiveSpan: ForgivingPeriod { static var blank: SkydiveSpan { SkydiveSpan() } }
 
 // MARK: - 解码小工具
 
@@ -452,6 +456,27 @@ extension Array where Element == ClaudeAccountReport {
 
 // MARK: - Codex
 
+struct CodexTierEntry: Codable, Equatable {
+    var tokens: Int = 0
+    var cost: Double = 0
+    var count: Int = 0
+
+    private enum CodingKeys: String, CodingKey { case tokens, cost, count }
+
+    init(tokens: Int = 0, cost: Double = 0, count: Int = 0) {
+        self.tokens = tokens
+        self.cost = cost
+        self.count = count
+    }
+
+    init(from source: Decoder) throws {
+        let box = try source.container(keyedBy: CodingKeys.self)
+        tokens = box.lenient(forKey: .tokens, default: 0)
+        cost = box.lenient(forKey: .cost, default: 0)
+        count = box.lenient(forKey: .count, default: 0)
+    }
+}
+
 struct CodexSpan: Codable {
     var cacheHitRate: Double
     var inputTokens: Int
@@ -462,11 +487,12 @@ struct CodexSpan: Codable {
     var sessionCount: Int = 0
     var modelRows: [TokenModelRow] = []
     var speed: SpeedReading? = nil
+    var tiers: [String: CodexTierEntry]? = nil
 
     private enum CodingKeys: String, CodingKey {
         case cacheHitRate = "hit", inputTokens = "in", cachedTokens = "cached"
         case outputTokens = "out", reasoningTokens = "reason", costUSD = "cost"
-        case sessionCount = "sessions", modelRows = "models", speed = "perf"
+        case sessionCount = "sessions", modelRows = "models", speed = "perf", tiers
     }
 
     var tokensReported: Int { inputTokens + cachedTokens + outputTokens }
@@ -492,6 +518,7 @@ struct CodexSpan: Codable {
                   reasoningTokens: try box.value(.reasoningTokens, default: 0), costUSD: try box.value(.costUSD, default: 0),
                   sessionCount: try box.value(.sessionCount, default: 0), modelRows: try box.value(.modelRows, default: []))
         speed = box.lenient(forKey: .speed)
+        tiers = box.lenient(forKey: .tiers)
     }
 }
 
@@ -1788,7 +1815,9 @@ struct UsageSnapshot: Codable {
     @HeapBox var qwencodeStat: TokenUsageReport
     @HeapBox var qwenworkStat: QwenWorkQuotaReport
     @HeapBox var kimicodeStat: KimiCodeReport
+    @HeapBox var museStat: MuseReport
     @HeapBox var musecodeStat: TokenUsageReport
+    @HeapBox var skydiveStat: SkydiveReport
     @HeapBox var cmdcodeStat: TokenUsageReport
     @HeapBox var copilotStat: TokenUsageReport
     @HeapBox var devinStat: DevinReport
@@ -1809,7 +1838,8 @@ struct UsageSnapshot: Codable {
         case workbuddyAIStat = "workbuddy_ai", codebuddyStat = "codebuddy"
         case deepseekHarnessStat = "deepseek_harness", opencodeStat = "opencode"
         case qwencodeStat = "qwencode", qwenworkStat = "qwenwork", kimicodeStat = "kimicode"
-        case musecodeStat = "musecode", cmdcodeStat = "cmdcode", copilotStat = "copilot"
+        case museStat = "muse", musecodeStat = "musecode", skydiveStat = "skydive"
+        case cmdcodeStat = "cmdcode", copilotStat = "copilot"
         case devinStat = "devin", minimaxStat = "minimax", antigravityStat = "antigravity"
         case cursorStat = "cursor", zedStat = "zed", sub2apiStat = "sub2api", zaiStat = "zai"
     }
@@ -1861,6 +1891,110 @@ struct UsageSnapshot: Codable {
         qwenworkStat = box.lenient(forKey: .qwenworkStat, default: QwenWorkQuotaReport())
         devinStat = box.lenient(forKey: .devinStat, default: .empty)
         minimaxStat = box.lenient(forKey: .minimaxStat, default: .empty)
+        museStat = box.lenient(forKey: .museStat, default: MuseReport())
+        skydiveStat = box.lenient(forKey: .skydiveStat, default: SkydiveReport())
+    }
+}
+
+// MARK: - Muse 桌面版（仅本机）
+
+struct MuseSpan: Codable, Equatable {
+    var input: Int = 0
+    var output: Int = 0
+    var count: Int = 0
+    var tps: Double? = nil
+    var ttftMs: Double? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case input, output, count, tps, ttftMs = "ttft_ms"
+    }
+
+    init() {}
+
+    init(from source: Decoder) throws {
+        let box = try source.container(keyedBy: CodingKeys.self)
+        input = box.lenient(forKey: .input, default: 0)
+        output = box.lenient(forKey: .output, default: 0)
+        count = box.lenient(forKey: .count, default: 0)
+        tps = box.lenient(forKey: .tps)
+        ttftMs = box.lenient(forKey: .ttftMs)
+    }
+
+    var totalTokens: Int { input + output }
+    var hasUsage: Bool { count > 0 || totalTokens > 0 }
+}
+
+struct MuseReport: Codable {
+    var available: Bool = false
+    var enabled: Bool = false
+    var usageOff: Bool? = nil
+    var snapshotTotal: Int? = nil
+    var snapshotTime: String? = nil
+    var periods = MuseSpans()
+
+    private enum CodingKeys: String, CodingKey {
+        case available, enabled, usageOff = "usage_off"
+        case snapshotTotal = "snapshot_total", snapshotTime = "snapshot_time", periods = "ranges"
+    }
+
+    init() {}
+
+    init(from source: Decoder) throws {
+        let box = try source.container(keyedBy: CodingKeys.self)
+        available = box.lenient(forKey: .available, default: false)
+        enabled = box.lenient(forKey: .enabled, default: false)
+        usageOff = box.lenient(forKey: .usageOff)
+        snapshotTotal = box.lenient(forKey: .snapshotTotal)
+        snapshotTime = box.lenient(forKey: .snapshotTime)
+        periods = box.lenient(forKey: .periods, default: MuseSpans())
+    }
+
+    var hasAnyActivity: Bool {
+        available || enabled || periods.all?.hasUsage == true
+    }
+}
+
+// MARK: - Skydive（仅本机）
+
+struct SkydiveSpan: Codable, Equatable {
+    var sessions: Int = 0
+    var seconds: Double = 0
+    var tasks: Int = 0
+
+    private enum CodingKeys: String, CodingKey { case sessions, seconds, tasks }
+
+    init() {}
+
+    init(from source: Decoder) throws {
+        let box = try source.container(keyedBy: CodingKeys.self)
+        sessions = box.lenient(forKey: .sessions, default: 0)
+        seconds = box.lenient(forKey: .seconds, default: 0)
+        tasks = box.lenient(forKey: .tasks, default: 0)
+    }
+
+    var hasActivity: Bool { sessions > 0 || seconds > 0 || tasks > 0 }
+}
+
+struct SkydiveReport: Codable {
+    var available: Bool = false
+    var partial: Bool = false
+    var periods = SkydiveSpans()
+
+    private enum CodingKeys: String, CodingKey {
+        case available, partial, periods = "ranges"
+    }
+
+    init() {}
+
+    init(from source: Decoder) throws {
+        let box = try source.container(keyedBy: CodingKeys.self)
+        available = box.lenient(forKey: .available, default: false)
+        partial = box.lenient(forKey: .partial, default: false)
+        periods = box.lenient(forKey: .periods, default: SkydiveSpans())
+    }
+
+    var hasAnyActivity: Bool {
+        available || periods.all?.hasActivity == true
     }
 }
 

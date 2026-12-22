@@ -231,18 +231,31 @@ def _context_threshold(text):
     return int(float(match.group(1).replace(",", "")) * {"": 1, "K": 1000, "M": 1_000_000}[match.group(2)])
 
 
-def parse_openai_page(markdown):
-    """只读官方 Standard 表（不混入 Batch / Fast 的折扣或倍数）→ {openai/<型号>: 价格}。"""
-    # 标准表到下一个三级标题为止：后面紧跟的 Fast / Ultrafast 是加价表，混进来会把价格算成两倍
-    start = markdown.find("### Standard pricing data")
-    end = markdown.find("\n### ", start + 1) if start >= 0 else -1
-    if start < 0 or end < 0:
-        raise ValueError("OpenAI Standard pricing section not found")
-    if not re.search(r"Prices per (?:1M|1,000,000) tokens", markdown[:start], re.IGNORECASE):
-        raise ValueError("OpenAI pricing unit is not per million tokens")
-    threshold = _context_threshold(markdown)
-    header, models = [], {}
-    for line in markdown[start:end].splitlines():
+def _row_context_limit(label):
+    """行标签里的上下文长度上限，如 gpt-5.5 (<272K context length) → 272000。"""
+    match = re.search(r"\(\s*(?:≤|<=|<|up to\s+)?([\d.,]+)\s*([KM]?)\s+context(?:\s+length)?\s*\)", label, re.I)
+    if not match:
+        return None
+    value = int(float(match.group(1).replace(",", "")) * {"": 1, "K": 1000, "M": 1_000_000}[match.group(2).upper()])
+    return value if 0 < value <= 10_000_000 else None
+
+
+def _section_slice(markdown, name, require_boundary=False):
+    """定位 `### <name> pricing data` 到下一个一至三级标题（或文末）之间的内容。"""
+    marker = f"### {name} pricing data"
+    start = markdown.find(marker)
+    if start < 0:
+        return None
+    next_heading = re.search(r"\n#{1,3} ", markdown[start + 1:])
+    if next_heading is None:
+        return None if require_boundary else markdown[start:]
+    return markdown[start:start + 1 + next_heading.start()]
+
+
+def _parse_section_rows(section, threshold):
+    """解析单个档位表；同表出现重复模型直接报错，避免标题丢失导致高价覆盖标准价。"""
+    header, models, raw_long, row_limits = [], {}, {}, set()
+    for line in section.splitlines():
         if not line.strip().startswith("|"):
             continue
         cells = [cell.strip().strip("`") for cell in line.strip().strip("|").split("|")]
@@ -254,6 +267,12 @@ def parse_openai_page(markdown):
         name = re.fullmatch(r"((?:gpt-\d|o\d)[a-z0-9.-]*)(?:\s+\([^|]+\))?", cells[0])
         if not name:
             continue
+        model_id = "openai/" + name.group(1)
+        if model_id in models:
+            raise ValueError(f"Duplicate OpenAI model in pricing section: {model_id}")
+        limit = _row_context_limit(cells[0])
+        if limit is not None:
+            row_limits.add(limit)
         row = dict(zip(header, cells))
         tiered = "shortcontextinput" in row
         prefix = "shortcontext" if tiered else ""
@@ -266,15 +285,55 @@ def parse_openai_page(markdown):
             continue
         price = {"in": pin, "out": pout, "cache_read": cache_read, "cache_write": cache_write}
         if tiered and _dollars(row.get("longcontextinput", "")) is not None:
-            if threshold is None or not 0 < threshold <= 10_000_000:
-                raise ValueError("OpenAI long-context threshold not found")
             long_out = _dollars(row.get("longcontextoutput", ""))
             long_cache = _optional_dollars(row.get("longcontextcachedinput", ""))
-            if long_out is None or long_out <= 0 or long_cache is None:
-                continue
-            price["long_context"] = {"threshold": threshold, "in": _dollars(row["longcontextinput"]),
-                                     "out": long_out, "cache_read": long_cache}
-        models["openai/" + name.group(1)] = price
+            if long_out is not None and long_out > 0 and long_cache is not None:
+                raw_long[model_id] = {"in": _dollars(row["longcontextinput"]),
+                                      "out": long_out, "cache_read": long_cache}
+        models[model_id] = price
+    if raw_long and threshold is not None and 0 < threshold <= 10_000_000:
+        for model_id, profile in raw_long.items():
+            models[model_id]["long_context"] = {"threshold": threshold, **profile}
+    return models, raw_long, row_limits
+
+
+def parse_openai_page(markdown):
+    """按标题分别读 Standard / Fast / Ultrafast 表（不混入 Batch / Flex）→ {openai/<型号>: 价格}。"""
+    standard_section = _section_slice(markdown, "Standard", require_boundary=True)
+    if standard_section is None:
+        raise ValueError("OpenAI Standard pricing section not found")
+    start = markdown.find("### Standard pricing data")
+    if not re.search(r"Prices per (?:1M|1,000,000) tokens", markdown[:start], re.IGNORECASE):
+        raise ValueError("OpenAI pricing unit is not per million tokens")
+    threshold = _context_threshold(markdown)
+    section_names = (("standard", "Standard"), ("fast", "Fast"), ("ultrafast", "Ultrafast"))
+    parsed = {}
+    all_row_limits = set()
+    needs_threshold = False
+    for key, heading in section_names:
+        section = standard_section if key == "standard" else _section_slice(markdown, heading)
+        if section is None:
+            continue
+        rows, raw_long, row_limits = _parse_section_rows(section, threshold)
+        all_row_limits.update(row_limits)
+        if raw_long:
+            needs_threshold = True
+        parsed[key] = (rows, raw_long)
+    if needs_threshold and (threshold is None or not 0 < threshold <= 10_000_000):
+        # 顶部说明缺失时，只有全部档位表里的行标签上限完全一致才采用
+        if len(all_row_limits) == 1:
+            threshold = next(iter(all_row_limits))
+            for rows, raw_long in parsed.values():
+                for model_id, profile in raw_long.items():
+                    rows[model_id]["long_context"] = {"threshold": threshold, **profile}
+        else:
+            raise ValueError("OpenAI long-context threshold not found")
+    models = parsed["standard"][0]
+    for tier_key in ("fast", "ultrafast"):
+        tier_rows = parsed.get(tier_key, ({}, {}))[0]
+        for model_id, tier_price in tier_rows.items():
+            if model_id in models:
+                models[model_id].setdefault("service_tiers", {})[tier_key] = tier_price
     if len(models) < 3:
         raise ValueError("OpenAI pricing table is incomplete")
     return models

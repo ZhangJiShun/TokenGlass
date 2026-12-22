@@ -67,6 +67,16 @@ def _flag(command, name):
     return next((group for group in found.groups() if group is not None), None) if found else None
 
 
+def _path_flag(command, name):
+    """提取路径参数值；锚定参数边界，未加引号时一直读到下一个 -- 或单短横参数或行尾。"""
+    prefix = r'(?:^|\s)' + re.escape(name)
+    quoted = re.search(prefix + r'(?:=|\s+)(?:"([^"]+)"|\'([^\']+)\')', command, re.I)
+    if quoted:
+        return next((group for group in quoted.groups() if group is not None), None)
+    plain = re.search(prefix + r'(?:=|\s+)(.+?)(?=\s+--|\s+-[A-Za-z](?:\s|=|$)|\s*$)', command, re.I)
+    return plain.group(1).strip() if plain and plain.group(1).strip() else None
+
+
 def split_command(command):
     """命令行拆词；开头带引号的可执行路径（里面有空格）整体保留。"""
     text = str(command or "").strip()
@@ -123,7 +133,7 @@ def parse_processes(output):
             "csrf_token": _flag(command, "--csrf_token") or "",
             "extension_port": port,
             "extension_csrf_token": _flag(command, "--extension_server_csrf_token"),
-            "gemini_dir": _flag(command, "--gemini-dir") if mode != "ide" else None,
+            "gemini_dir": _path_flag(command, "--gemini-dir") if mode != "ide" else None,
             "probe": mode == "print" and probe._is_probe_args(split_command(command)[1:]),
         })
     return found
@@ -240,8 +250,16 @@ def _fixed_dirs():
     base = os.path.join(os.path.expanduser("~"), ".gemini")
     dirs = [os.path.join(base, name, "conversations")
             for name in ("antigravity-cli", "antigravity", "antigravity-ide")]
-    dirs.extend(sorted(glob.glob(os.path.join(os.path.expanduser("~"), ".t3", "userdata", "providers",
-                                              "antigravity", "*", "antigravity-acp", "conversations"))))
+    home_real = os.path.realpath(os.path.expanduser("~"))
+    patterns = (
+        os.path.join(home_real, ".t3", "userdata", "providers", "antigravity", "*", "antigravity-acp", "conversations"),
+        os.path.join(home_real, "Library", "Application Support", "orca", "agy-sessions", "*", "conversations"),
+    )
+    for pattern in patterns:
+        for path in sorted(glob.glob(pattern)):
+            # 拒绝指向目录外的软链 profile 或 conversations，与 gemini._profile_dirs 口径一致
+            if os.path.normcase(os.path.realpath(path)) == os.path.normcase(path):
+                dirs.append(path)
     return dirs
 
 
@@ -258,7 +276,12 @@ def remember_dirs(processes, now):
     for process in processes or []:
         if not process.get("gemini_dir"):
             continue
-        root = os.path.abspath(os.path.expanduser(process["gemini_dir"]))
+        raw_dir = process["gemini_dir"]
+        if re.search(r'["\']|\s-[A-Za-z]', raw_dir):
+            continue
+        root = os.path.abspath(os.path.expanduser(raw_dir))
+        if os.path.exists(root) and os.path.normcase(os.path.realpath(root)) != os.path.normcase(root):
+            continue
         from_processes.append(os.path.join(root, "conversations"))
         nested = os.path.join(root, "antigravity-acp", "conversations")
         if os.path.isdir(nested):

@@ -429,7 +429,9 @@ extension PanelRoot {
             ("qwencode", "Qwen Code", Theme.qwencode, $showQwenCode),
             ("qwenwork", L("千问办公"), Theme.qwenwork, $showQwenWork),
             ("kimicode", "Kimi Code", Theme.kimicode, $showKimiCode),
+            ("muse", L("Muse 桌面版"), Theme.muse, $showMuse),
             ("musecode", "Muse Code", Theme.musecode, $showMuseCode),
+            ("skydive", "Skydive", Theme.skydive, $showSkydive),
             ("cmdcode", "Command Code", Theme.cmdcode, $showCmdCode),
             ("copilot", "GitHub Copilot", Theme.copilot, $showCopilot),
             ("devin", "Devin", Theme.devin, $showDevin),
@@ -469,6 +471,10 @@ extension PanelRoot {
         }
         .onChange(of: showZai) { enabled in
             Self.setProviderQuotaEnabled("zai", enabled)
+            store.refresh()
+        }
+        .onChange(of: showMuse) { enabled in
+            SyncManager.setMuseEnabled(enabled)
             store.refresh()
         })
     }

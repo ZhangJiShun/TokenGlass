@@ -1,6 +1,6 @@
 # 多设备同步：行为规格
 
-这份规格按 2026-12 时现有的行为整理，是 App 同步层（`Tokei/Sources/Tokei/Sync/`）照行为重写时依据的事实。
+这份规格是 App 同步层（`Tokei/Sources/Tokei/Sync*.swift`）的现行行为契约。
 文件格式、`~/.tokei/config.json` 的字段、Git 调用的安全参数都**必须保持兼容**：已经在用同步的设备
 升级以后，不需要任何操作就继续正常同步。
 

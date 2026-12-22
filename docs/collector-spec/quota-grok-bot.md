@@ -1,6 +1,6 @@
 # Grok Bot 额度
 
-`collector/quotas/grok_bot.py`（查询和换算）+ `grok_bot_helper.py`（原生助手和事件存档）。
+`collector/quotas/grok_bot.py`（查询和换算）+ `grok_bot_helper.py`（TokenGlass 原生助手和事件存档）。
 默认关，`TOKEI_GROK_BOT_QUOTA` / `grok_bot_quota_enabled` 打开。结果放在 `grok_bot.quota`。
 与 Cursor 同一轮先后一起跑，见 quota-cursor.md 第一节。
 
@@ -9,16 +9,16 @@
 - 当前账号：`~/Library/Application Support/Grok Bot/sand-secrets.json`（`TOKEI_GROK_BOT_SECRETS` 可指定），
   文件和其中 `cursor-accounts` 字符串都不超过 2 MiB；`cursor-accounts` 解析后 `active` 必须是 64 位小写十六进制、
   且在 `accounts` 里有对应对象。只读账号目录，不读令牌。
-- 授权标记：`~/.tokei/grok_bot_keychain_authorized`（`TOKEI_GROK_BOT_AUTH_MARKER` 可指定）。用户在 Tokei 设置里
+- 授权标记：`~/.tokei/grok_bot_keychain_authorized`（`TOKEI_GROK_BOT_AUTH_MARKER` 可指定）。用户在 TokenGlass 设置里
   授权时 App 写下；不跟随链接取修改时间（纳秒），作为“授权代际”。
 - 缓存指纹 = `sha256("grok-bot-account-v1\0<账号>\0<代际>")`。
 
 ## 原生助手
 
-Tokei App 自带的可执行文件，凭授权读钥匙串、拉额度和用量事件。Python 这边不碰钥匙串。
+TokenGlass App 自带的可执行文件，凭授权读钥匙串、拉额度和用量事件。Python 这边不碰钥匙串。
 
 - 找助手：`TOKEI_GROK_BOT_HELPER_BLOCKED=1` → 不用；`TOKEI_GROK_BOT_HELPER`（App 给的，已校验）存在且可执行才用，
-  不存在不换别的；否则问 `/Applications/Tokei.app/Contents/MacOS/Tokei --grok-bot-helper-version`（3 秒，版本须 ≥ 4，
+  不存在不换别的；否则依次询问 `/Applications/TokenGlass.app/Contents/MacOS/TokenGlass` 与兼容旧路径 `/Applications/Tokei.app/Contents/MacOS/Tokei` 的 `--grok-bot-helper-version`（3 秒，版本须 ≥ 4，
   更老的 App 不认识后面的参数会打开界面），再 `--grok-bot-resolve-helper`（4 秒），返回
   `{"blocked": false, "helper": 路径}` 且路径可执行才用。
 - 启动：后台常驻（新会话、输出丢弃），`/bin/sh -c` 让它执行 `--grok-bot-data-json [--since <毫秒>]`，

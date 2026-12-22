@@ -8,7 +8,7 @@
 
 ## 1. 读什么
 
-每个 AI 编程工具在本机都会留下用量记录：有的是一行一条的日志文件，有的是数据库。TokenGlass 只读其中“这次调用用了多少 token、用的什么模型、什么时间”这些字段，不读对话正文。各工具读的位置见 [README 的“数据从哪来”](README.md#数据从哪来)。
+每个 AI 编程工具在本机都会留下用量记录：有的是一行一条的日志文件，有的是数据库。TokenGlass 只读其中“这次调用用了多少 token、用的什么模型、什么时间”这些字段，不读对话正文。各工具读的位置见 [docs/collector-spec/README.md](docs/collector-spec/README.md) 与 [README.md](README.md#supported-ai-tools)（中文介绍见 [README.zh-CN.md](README.zh-CN.md)）。
 
 为了快，采集器会记住每个文件读到了哪里：文件没变就直接用上次的结果，文件变长了就从上次的位置接着读。接着读和从头读的结果必须完全一样，这是采集器的硬性要求。
 
@@ -62,7 +62,7 @@ TokenGlass 显示的成本是**按各家公开的接口单价折算的美元**�
 
 1. **工具自己记了花费**（Hermes、Pi、Prime Agent、OpenClaw、OpenCode、Command Code、Grok Build 的部分记录）：直接用它记的数。
 2. **按价格表折算**：token 数 × 单价。
-3. **不估成本**：Kimi Code、Qoder 系列、GitHub Copilot、Grok Bot（本地记录）、豆包工作——要么记录里没有能核实的 token，要么口径不明，宁可不显示也不瞎估。CodeBuddy 显示产品自己的点数。
+3. **不估成本**：Kimi Code、Qoder 系列、GitHub Copilot、Grok Bot（本地记录）、豆包工作、Muse 桌面版、Skydive——要么记录里没有能核实的 token 或单价，要么口径不明，宁可不显示也不瞎估。CodeBuddy 显示产品自己的点数。Muse 桌面版（默认关闭）仅统计本机缓存的 token 与速度，Skydive 仅统计本机会话、任务数与时长（共享 Codex 周额度），两者都不参加多设备同步。
 
 ### 5.2 价格表
 
@@ -116,6 +116,7 @@ TokenGlass 显示的成本是**按各家公开的接口单价折算的美元**�
 - **备用额度（Reserve）**的用量按 GPT-5.6 Luna 的价格计。
 - 价格表里没有的模型按 GPT-5.5 估。
 - **长上下文**：OpenAI 官方核价给出了长上下文档位的，输入超过门槛整次按长上下文价；否则输入超过 27.2 万 token 时，输入价、缓存读价 ×2，输出价 ×1.5。
+- **服务档位（`service_tier`）**：识别每次请求是标准档、快档还是极速档，按对应档位与上下文长度分别算费；官方价格表解析仅取标准表，不把加速档单价混入标准价。
 
 **Gemini / Antigravity、Qwen Code、ZCode、MiMoCode、MiniMax Code 等**
 
@@ -199,4 +200,6 @@ TokenGlass 显示的成本是**按各家公开的接口单价折算的美元**�
 | 额度公共规则 / 各来源 | [docs/collector-spec/quota-common.md](docs/collector-spec/quota-common.md)、`quota-<来源>.md` |
 | 统计页、回顾、项目足迹的计算 | [docs/collector-spec/commands.md](docs/collector-spec/commands.md) |
 | 价格更新、同步快照、命令行外壳 | [docs/collector-spec/shell-sync-pricing.md](docs/collector-spec/shell-sync-pricing.md) |
+| 采集器规格总索引 | [docs/collector-spec/README.md](docs/collector-spec/README.md) |
 | 价格自动核对 | [docs/automatic-pricing.md](docs/automatic-pricing.md) |
+| 输出速度与首字延迟（Antigravity 计入思考 token） | [docs/output-speed.md](docs/output-speed.md) |

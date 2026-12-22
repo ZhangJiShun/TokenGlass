@@ -51,9 +51,13 @@ class OpenAIPage202612(unittest.TestCase):
         sol = pricing_update.parse_openai_page(PAGE_2026_12)["openai/gpt-5.6-sol"]
         self.assertEqual(sol["long_context"], {"threshold": 272000, "in": 10.0, "out": 45.0, "cache_read": 1.0})
 
-    def test_missing_threshold_is_still_refused(self):
+    def test_missing_threshold_falls_back_to_labels_and_refuses_when_absent(self):
+        no_note = PAGE_2026_12.replace("Use **Short** for up to 272,000 input tokens.", "")
+        self.assertEqual(pricing_update.parse_openai_page(no_note)["openai/gpt-5.6-sol"]["long_context"]["threshold"],
+                         272000)
+        no_threshold = no_note.replace(" (<272K context length)", "")
         with self.assertRaises(ValueError):
-            pricing_update.parse_openai_page(PAGE_2026_12.replace("Use **Short** for up to 272,000 input tokens.", ""))
+            pricing_update.parse_openai_page(no_threshold)
 
 
 OLD_COPY = {"in": 4.0, "out": 20.0, "cache_read": 0.4, "cache_write": 5.0}

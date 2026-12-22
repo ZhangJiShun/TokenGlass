@@ -21,11 +21,11 @@ from ..core.timeutil import RANGE_KEYS, parse_timestamp
 from . import _shared
 
 TOOL = "codex"
-RULES_VERSION = 2   # 2：解析状态里多记额度读数（limits）
+RULES_VERSION = 3   # 3：事件里多记服务档位（service_tier）
 
 FOUR = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _MARKERS = (b'"token_count"', b'"token_usage_record"', b'"task_started"', b'"turn_context"',
-            b'"session_meta"')
+            b'"session_meta"', b'"thread_settings_applied"')
 _HEAD_BYTES = 1024
 # 计时用的记录只认行首：{"timestamp":"…"(,"ordinal":N),"type":"…","payload":{"type":"…"
 _FAST_HEAD = re.compile(
@@ -41,8 +41,22 @@ _GUARD_BYTES = 4096
 _BURST = 5   # 文件开头同一秒内这么多条无 ID 的事件，是回放转储
 
 # 事件是一个列表：时间, 本地日期, 累计四数(可为空), 本次四数, 模型原名, 响应 ID 指纹, 生成秒数,
-# 首字延迟, 是否按额度判定为 Reserve
-TS, DAY, TOTALS, USAGE, MODEL, RID, GEN, TTFT, RESERVED = 0, 1, slice(2, 6), slice(6, 10), 10, 11, 12, 13, 14
+# 首字延迟, 是否按额度判定为 Reserve, 服务档位（standard / fast / ultrafast / unknown / None）
+TS, DAY, TOTALS, USAGE, MODEL, RID, GEN, TTFT, RESERVED, TIER = 0, 1, slice(2, 6), slice(6, 10), 10, 11, 12, 13, 14, 15
+
+_TIER_MAP = {"default": "standard", "standard": "standard", "priority": "fast",
+             "fast": "fast", "ultrafast": "ultrafast"}
+
+
+def _normalize_tier(raw):
+    if raw is None:
+        return "unknown"
+    if not isinstance(raw, str):
+        return "unknown"
+    key = raw.strip().lower()
+    if not key:
+        return "unknown"
+    return _TIER_MAP.get(key, "unknown")
 
 
 def event_model(event, book):
@@ -182,6 +196,7 @@ class FileParser:
         self.session_id = session_id
         self.events = events if events is not None else []
         self.model = state.get("model")
+        self.service_tier = state.get("service_tier")
         self.response_ids = set(state.get("rids") or [])
         self.pending = list(state.get("pending") or [])
         self.legacy = state.get("legacy")
@@ -193,7 +208,8 @@ class FileParser:
         self.limits = dict(state.get("limits") or {})
 
     def state(self):
-        return {"model": self.model, "rids": sorted(self.response_ids), "pending": self.pending,
+        return {"model": self.model, "service_tier": self.service_tier,
+                "rids": sorted(self.response_ids), "pending": self.pending,
                 "legacy": self.legacy,
                 "prev_total": list(self.prev_total) if self.prev_total is not None else None,
                 "trigger": self.trigger, "first": self.first, "limits": self.limits}
@@ -227,6 +243,13 @@ class FileParser:
         if kind == "token_usage_record" or (
                 kind == "event_msg" and payload.get("type") in ("token_count", "task_started")):
             self._usage(record, kind, payload)
+        elif kind == "event_msg" and payload.get("type") == "thread_settings_applied":
+            owner = payload.get("thread_id")
+            if owner and self.session_id and owner != self.session_id:
+                return   # 分叉文件复制过来的父会话设置
+            settings = payload.get("thread_settings")
+            if isinstance(settings, dict) and "service_tier" in settings:
+                self.service_tier = _normalize_tier(settings.get("service_tier"))
         elif kind in ("turn_context", "session_meta"):
             model = payload.get("model")
             if isinstance(model, str) and model:
@@ -277,6 +300,8 @@ class FileParser:
                 # 旧式通知先写、新式记录后写的双写：已经记过，只把 ID 补给那条事件
                 if response_id and self.events and list(self.events[-1][2:10]) == self.legacy:
                     self.events[-1][RID] = response_id
+                    if payload.get("service_tier") is not None and len(self.events[-1]) > TIER:
+                        self.events[-1][TIER] = _normalize_tier(payload.get("service_tier"))
                 self.legacy = None
                 return
             self.pending.append(this)
@@ -321,10 +346,12 @@ class FileParser:
                 first_token = round((self.first - self.trigger) / 1000, 3)
         elif self.trigger is not None and end > self.trigger:
             seconds = round((end - self.trigger) / 1000, 3)
+        raw_override = payload.get("service_tier") if is_record else None
+        event_tier = _normalize_tier(raw_override) if raw_override is not None else self.service_tier
         totals = list(total_key) if total_key is not None else [None] * 4
         self.events.append([moment.isoformat(), moment.astimezone().date().isoformat(), *totals,
                             li, lc, lo, lr, self.model, response_id, seconds, first_token,
-                            _is_reserve_limits(limits)])
+                            _is_reserve_limits(limits), event_tier])
         self.trigger = self.first = None
 
 
@@ -517,6 +544,23 @@ def _add_model(models, model, usage):
         row[key] += usage.get(key, 0)
 
 
+def _add_tier(tiers, tier, tokens, cost, count=1):
+    key = tier if tier in ("standard", "fast", "ultrafast") else "unknown"
+    row = tiers.setdefault(key, {"tokens": 0, "cost": 0.0, "count": 0})
+    row["tokens"] += int(tokens or 0)
+    row["cost"] += float(cost or 0.0)
+    row["count"] += int(count or 0)
+
+
+def _merge_tiers(target, source):
+    if not isinstance(source, dict):
+        return
+    into = target.setdefault("tiers", {})
+    for key, row in source.items():
+        if isinstance(row, dict):
+            _add_tier(into, key, row.get("tokens", 0), row.get("cost", 0.0), row.get("count", 0))
+
+
 def file_days(events, book, seen=None):
     days = {}
     for event in events:
@@ -526,7 +570,8 @@ def file_days(events, book, seen=None):
             seen.add(event[RID])
         li, lc, lo, lr = event[USAGE]
         model = event_model(event, book)
-        cost = book.codex_cost(model, li, lc, lo)
+        tier = event[TIER] if len(event) > TIER else None
+        cost = book.codex_cost(model, li, lc, lo, tier=tier)
         day = days.setdefault(event[DAY], _new_day())
         day["in"] += li
         day["cached"] += lc
@@ -535,6 +580,8 @@ def file_days(events, book, seen=None):
         day["cost"] += cost
         _add_model(day["models"], model, {"in": max(li - lc, 0), "out": lo, "cr": lc, "reason": lr,
                                           "cost": cost})
+        _add_tier(day.setdefault("_tiers", {False: {}, True: {}})[is_reserve_model(model)],
+                  tier, li + lo, cost, 1)
         if event[GEN]:
             perf.add_sample(day.setdefault("perf", {}), model, lo, event[GEN], event[TTFT])
         # 按本地小时分布的 in + out（含缓存），额度用它算“重置之后又用了多少”；主账和 Reserve 分开
@@ -559,6 +606,10 @@ def _split(day):
         target["reason"] += usage["reason"]
         target["cost"] += usage["cost"]
         _add_model(target["models"], model, usage)
+    for reserve in (False, True):
+        bucket_tiers = (day.get("_tiers") or {}).get(reserve)
+        if bucket_tiers:
+            _merge_tiers(parts[reserve], bucket_tiers)
     return parts[False], parts[True]
 
 
@@ -573,6 +624,8 @@ def _add_day(target, day):
         _add_model(target["models"], model, usage)
     if day.get("perf"):
         perf.merge(target.setdefault("perf", {}), day["perf"])
+    if day.get("tiers"):
+        _merge_tiers(target, day["tiers"])
 
 
 def valid_entry(entry):
@@ -580,7 +633,7 @@ def valid_entry(entry):
     events = entry.get("events")
     return (isinstance(entry.get("sig"), str) and isinstance(entry.get("size"), int)
             and isinstance(entry.get("state"), dict) and isinstance(events, list)
-            and all(isinstance(e, list) and len(e) == RESERVED + 1
+            and all(isinstance(e, list) and len(e) == TIER + 1
                     and isinstance(e[TS], str) and isinstance(e[DAY], str)
                     and all(type(v) is int for v in e[USAGE]) for e in events))
 
@@ -615,12 +668,38 @@ def _scan(book, ranges, cache_dir, files):
     return summarize(entries, book, ranges)
 
 
+def inherit_resumed_tiers(entries):
+    """续读分页（同会话多个文件）时，后一页开头没显式带档位的事件沿用前一页末尾的档位。"""
+    groups = {}
+    for path, entry in entries.items():
+        if entry.get("sid"):
+            groups.setdefault(entry["sid"], []).append(path)
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        members.sort(key=lambda p: (
+            (entries[p].get("page") or {}).get("end_ordinal_exclusive") or 0,
+            str(entries[p]["events"][0][TS]) if entries[p]["events"] else "",
+            p,
+        ))
+        last_tier = None
+        for path in members:
+            for event in entries[path]["events"]:
+                if len(event) <= TIER:
+                    continue
+                if event[TIER] is None and last_tier is not None:
+                    event[TIER] = last_tier
+                elif event[TIER] is not None:
+                    last_tier = event[TIER]
+
+
 def summarize(entries, book, ranges):
-    # 下面会改动事件（补 ID、改记 Reserve），这些只对本轮有效，不能写回缓存
+    # 下面会改动事件（补 ID、改记 Reserve、续读档位），这些只对本轮有效，不能写回缓存
     entries = {path: dict(entry, events=[list(e) for e in entry["events"]])
                for path, entry in entries.items()}
     link_resumed_segments(entries, book)
     kept = canonical_copies(entries)
+    inherit_resumed_tiers(kept)
     shared = {}
     groups = {}
     for path, entry in kept.items():
@@ -772,9 +851,14 @@ def quota_inputs(entries, merged):
 def format_range(bucket, book):
     total_in = bucket["in"]
     reps = representatives(bucket.get("perf") or {})
-    return {"hit": (bucket["cached"] / total_in * 100) if total_in else 0.0,
+    result = {"hit": (bucket["cached"] / total_in * 100) if total_in else 0.0,
             "in": total_in - bucket["cached"], "cached": bucket["cached"], "out": bucket["out"],
             "reason": bucket["reason"], "cost": bucket["cost"], "sessions": len(bucket["sessions"]),
             "models": token_model_rows(bucket["models"], book, price_model=book.codex_price_model),
             "perf": perf.summary(bucket.get("perf"),
                                  lambda m: display_name(book.identity(reps.get(m, m)) or reps.get(m, m)))}
+    if bucket.get("tiers"):
+        result["tiers"] = {k: {"tokens": int(v["tokens"]), "cost": round(float(v["cost"]), 6),
+                               "count": int(v["count"])}
+                           for k, v in bucket["tiers"].items() if v.get("tokens") or v.get("count")}
+    return result

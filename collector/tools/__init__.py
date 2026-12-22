@@ -1,8 +1,8 @@
 """每个工具一个模块，对外只有 scan(book, ranges, cache_dir=None) → 该工具的输出字典。"""
 
 from . import (claude, cmdcode, codex, copilot, deepseek_harness, devin, doubaowork, gemini, grok, grok_bot,
-               hermes, kimicode, mimocode, minimax, musecode, openclaw, opencode, pi, prime_agent, qoder, qwencode,
-               workbuddy, zcode)
+               hermes, kimicode, mimocode, minimax, muse, musecode, openclaw, opencode, pi, prime_agent, qoder,
+               qwencode, skydive, workbuddy, zcode)
 
 SCANNERS = {
     "claude": claude.scan,
@@ -31,6 +31,8 @@ SCANNERS = {
     "grok_bot": grok_bot.scan,
     "doubaowork": doubaowork.scan,
     "deepseek_harness": deepseek_harness.scan,
+    "muse": muse.scan,
     "musecode": musecode.scan,
+    "skydive": skydive.scan,
     "cmdcode": cmdcode.scan,
 }

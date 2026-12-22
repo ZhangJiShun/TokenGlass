@@ -97,6 +97,9 @@ extension PanelRoot {
                     if r.reasoningTokens > 0 { items.append(.init("brain", L("推理"), Fmt.compactCount(r.reasoningTokens))) }
                     return items + perfMetrics(r.speed)
                 }(), tint: Theme.codex)
+                if let tiers = r.tiers, tiers.count > 1 || tiers["fast"] != nil || tiers["ultrafast"] != nil {
+                    codexTierChips(tiers)
+                }
                 if !r.modelRows.isEmpty {
                     tokenModelDisclosure(r.modelRows, open: modelListOpen("codex"), tint: Theme.codex,
                                          reasonIncludedInOutput: true, perf: r.speed)
@@ -174,6 +177,132 @@ extension PanelRoot {
             if divider { thinDivider }
             ResetAnnouncementView(monitor: .shared(source), live: scrollsContent && store.popoverVisible)
         }
+    }
+
+    /// Codex 分档计价明细（仅在用了加速档或出现多种档位时显示）。
+    @ViewBuilder
+    private func codexTierChips(_ tiers: [String: CodexTierEntry]) -> some View {
+        let order: [(key: String, label: String)] = [
+            ("standard", "Standard"), ("fast", "Fast"), ("ultrafast", "Ultrafast"), ("unknown", L("未识别")),
+        ]
+        let items = order.compactMap { entry -> (label: String, row: CodexTierEntry)? in
+            guard let row = tiers[entry.key], row.tokens > 0 || row.count > 0 else { return nil }
+            return (entry.label, row)
+        }
+        if !items.isEmpty {
+            FlowRow(spacing: 6) {
+                ForEach(items, id: \.label) { item in
+                    Text("\(item.label) \(Fmt.compactCount(item.row.tokens)) · \(nativeMoney(item.row.cost))")
+                        .font(.num(Theme.fontSize(9.5), .medium))
+                        .foregroundStyle(Theme.tSecondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
+            }
+        }
+    }
+
+    // MARK: - Muse 桌面版（仅本机）
+    @ViewBuilder
+    func museBlock(_ stat: MuseReport, _ r: MuseSpan) -> some View {
+        RevealVStack(alignment: .leading, spacing: 11) {
+            cardHead(L("Muse 桌面版"), tint: Theme.muse, sessions: r.count,
+                     toolID: r.hasUsage ? "muse" : nil)
+            if r.hasUsage {
+                SpendHeadline(
+                    value: Fmt.compactCount(r.totalTokens),
+                    caption: L("%@ 总量", sel.label),
+                    tint: Theme.muse,
+                    cost: stat.snapshotTotal.map { Fmt.compactCount($0) },
+                    costLabel: L("/status 快照")
+                )
+                metricGrid([], extra: {
+                    var items: [Metric] = [
+                        .init("arrow.down", L("输入"), Fmt.compactCount(r.input)),
+                        .init("arrow.up", L("输出"), Fmt.compactCount(r.output)),
+                        .init("text.bubble", L("有效回复"), "\(r.count)"),
+                    ]
+                    if let tps = r.tps { items.append(.init("gauge", L("输出速度"), String(format: "%.0f tok/s", tps))) }
+                    if let ttft = r.ttftMs { items.append(.init("clock", L("首字延迟"), String(format: "%.1fs", ttft / 1000))) }
+                    items.append(.init("lock.laptopcomputer", L("数据范围"), L("仅本机")))
+                    return items
+                }(), tint: Theme.muse)
+                if stat.usageOff == true {
+                    Text(L("检测到你最近在 Muse 里关闭了用量显示（/usage off）。已记录的历史保留在这里；重新发送 /usage on 可恢复统计。"))
+                        .ink(9.5, Theme.tSecondary)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.orange.opacity(0.12)))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .cardShareExcluded()
+                }
+                Text(L("已自动统计 Token 和速度，不保存聊天正文、不同步到其他设备。"))
+                    .ink(9, Theme.tTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .cardShareExcluded()
+            } else if stat.usageOff == true {
+                Text(L("检测到你最近在 Muse 里关闭了用量显示（/usage off）。已记录的历史保留在这里；重新发送 /usage on 可恢复统计。"))
+                    .ink(10.5, Theme.tSecondary)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.orange.opacity(0.12)))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(L("在 Muse 桌面版主聊天发送一次 /usage on，即可自动统计输入、输出、首字延迟和输出速度。"))
+                    .ink(10.5, Theme.tSecondary)
+                    .padding(9)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(L("与命令行版 Muse Code 分开显示，仅保存在本机。"))
+                    .ink(9, Theme.tTertiary)
+                    .cardShareExcluded()
+            }
+        }
+    }
+
+    // MARK: - Skydive（仅本机）
+    @ViewBuilder
+    func skydiveBlock(_ stat: SkydiveReport, _ r: SkydiveSpan, codex: CodexReport) -> some View {
+        let durationText = Self.formatDuration(r.seconds)
+        RevealVStack(alignment: .leading, spacing: 11) {
+            cardHead("Skydive", tint: Theme.skydive, sessions: r.sessions,
+                     toolID: r.hasActivity ? "skydive" : nil)
+            SpendHeadline(
+                value: durationText,
+                caption: L("%@ 会话时长", sel.label),
+                tint: Theme.skydive
+            )
+            metricGrid([], extra: [
+                .init("bubble.left.and.bubble.right", L("会话数"), "\(r.sessions)"),
+                .init("checklist", L("任务数"), "\(r.tasks)"),
+                .init("lock.laptopcomputer", L("数据范围"), L("仅本机")),
+            ], tint: Theme.skydive)
+            if let pw = codex.weekPercent {
+                Group {
+                    thinDivider
+                    quotaRow(title: L("Codex 共享周额度剩余"), pct: 100 - pw, reset: codex.weekResetTime,
+                             tint: Theme.codex, stale: codex.weekIsStale == true)
+                }
+                .cardShareExcluded()
+            }
+            Text(stat.partial
+                 ? L("任务库当前被占用，暂用本机历史缓存展示。")
+                 : L("仅记录时间戳与汇总数字，不保存任务标题或正文，不同步。"))
+                .ink(9, stat.partial ? Color.orange : Theme.tTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .cardShareExcluded()
+        }
+    }
+
+    private static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 { return "\(hours)h \(minutes)m" }
+        if minutes > 0 { return "\(minutes)m" }
+        return "\(secs)s"
     }
 
     // MARK: - Kimi Code 卡片

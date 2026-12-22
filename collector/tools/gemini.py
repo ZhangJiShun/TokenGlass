@@ -34,7 +34,7 @@ _ROLE_MODELS = price_data.ANTIGRAVITY_ROLE_MODELS
 _ANTIGRAVITY_MODELS = frozenset((*_ROLE_MODELS.values(), *_EFFORT.values()))
 _FIELDS = ("in", "out", "cached", "thoughts")
 # 逐日记录里的口径版本：账本按它判断新记录能否替换旧记录（改了解析口径就升版本）
-LEDGER_VERSION = 3
+LEDGER_VERSION = 4
 ROLE_PRICING_VERSION = 2
 
 
@@ -47,14 +47,31 @@ def _learned_dirs():
     return [d for d in dirs if isinstance(d, str) and os.path.isabs(d)] if isinstance(dirs, list) else []
 
 
+def _profile_dirs(profiles, *subdirs):
+    """<profiles>/<profile>/<subdirs...>/conversations（跳过点开头和指向目录外的软链）。"""
+    if not os.path.isdir(profiles):
+        return []
+    real_root = os.path.realpath(profiles)
+    try:
+        names = sorted(os.listdir(real_root))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if name.startswith("."):
+            continue
+        conversations = os.path.join(real_root, name, *subdirs, "conversations")
+        real_conv = os.path.realpath(conversations)
+        if os.path.normcase(real_conv) == os.path.normcase(conversations):
+            found.append(real_conv)
+    return found
+
+
 def roots():
     home = paths.home()
     gemini = os.path.join(home, ".gemini")
-    t3 = os.path.join(home, ".t3", "userdata", "providers", "antigravity")
-    t3_dirs = []
-    if os.path.isdir(t3):
-        t3_dirs = sorted(os.path.join(t3, name, "antigravity-acp", "conversations")
-                         for name in os.listdir(t3) if not name.startswith("."))
+    t3_profiles = os.path.join(home, ".t3", "userdata", "providers", "antigravity")
+    orca_profiles = os.path.join(home, "Library", "Application Support", "orca", "agy-sessions")
     extra = [os.environ["TOKEI_ANTIGRAVITY_DIR"]] if "TOKEI_ANTIGRAVITY_DIR" in os.environ else []
     return paths.candidates(
         "TOKEI_GEMINI_DIR",
@@ -63,7 +80,9 @@ def roots():
         os.path.join(gemini, "antigravity", "conversations"),
         os.path.join(gemini, "antigravity-ide", "conversations"),
         os.path.join(gemini, "gemini-cli", "conversations"),
-        *t3_dirs, *extra, *_learned_dirs())
+        *_profile_dirs(t3_profiles, "antigravity-acp"),
+        *_profile_dirs(orca_profiles),
+        *extra, *_learned_dirs())
 
 
 def _wanted(root, directory, name):
@@ -512,7 +531,8 @@ def summarize(entries, book, ranges):
                 _ledger_version=LEDGER_VERSION, _role_pricing_version=ROLE_PRICING_VERSION))
             if event.get("timing"):
                 ttft, stream = event["timing"]
-                perf.add_sample(day.setdefault("perf", {}), model, values["out"], stream, ttft)
+                # 流式时长包含思考过程，分子只算可见回复会让思考越多的模型看起来越慢
+                perf.add_sample(day.setdefault("perf", {}), model, values["out"] + values["thoughts"], stream, ttft)
             _add(day, values)
             day["sessions"].add(sid)
             day["hours"][located[1]] += values["in"] + values["out"] + values["thoughts"]
