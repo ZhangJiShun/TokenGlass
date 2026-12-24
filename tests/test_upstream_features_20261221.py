@@ -152,10 +152,10 @@ class CodexServiceTierTests(unittest.TestCase):
 
 class AntigravityDiscoveryTests(unittest.TestCase):
     def test_unquoted_gemini_dir_with_spaces_is_preserved(self):
-        cmd = "123 agy acp --gemini-dir /Users/jason/Library/Application Support/orca/agy-sessions/p1 -p hello --extension_server_port 51234"
+        cmd = "123 agy acp --gemini-dir /Users/alice/Library/Application Support/orca/agy-sessions/p1 -p hello --extension_server_port 51234"
         parsed = antigravity.parse_processes(cmd)
         self.assertEqual(len(parsed), 1)
-        self.assertEqual(parsed[0]["gemini_dir"], "/Users/jason/Library/Application Support/orca/agy-sessions/p1")
+        self.assertEqual(parsed[0]["gemini_dir"], "/Users/alice/Library/Application Support/orca/agy-sessions/p1")
         decoy = antigravity.parse_processes("456 agy acp --not-gemini-dir /tmp/wrong")
         self.assertIsNone(decoy[0]["gemini_dir"])
 

@@ -183,8 +183,9 @@ ${MAIL_HITS}"
 TREE_SECRET_HITS="$(git grep -n -I -E '((^|[^A-Za-z0-9_-])sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|BEGIN (RSA |OPENSSH |EC )?PRIVATE KEY|BEGIN (DSA) PRIVATE KEY)' "$PUB_TREE" -- . ':!tests' ':!scripts/publish-public.sh' ':!scripts/hooks/pre-commit' || true)"
 [ -z "$TREE_SECRET_HITS" ] || die "公开快照里有疑似密钥:
 ${TREE_SECRET_HITS}"
-PATH_HITS="$(git grep -c -I '/Users/jason' "$PUB_TREE" -- . ':!tests' 2>/dev/null | wc -l | tr -d ' ')"
-[ "$PATH_HITS" = "0" ] || echo "提示: 公开快照里仍有 ${PATH_HITS} 个文件写着本机用户名路径 /Users/jason"
+LOCAL_HOME_PREFIX="/Users/$(id -un)"
+PATH_HITS="$({ git grep -c -I -F "$LOCAL_HOME_PREFIX" "$PUB_TREE" -- . ':!tests' ':!scripts/publish-public.sh' 2>/dev/null || true; } | wc -l | tr -d ' ')"
+[ "$PATH_HITS" = "0" ] || echo "提示: 公开快照里仍有 ${PATH_HITS} 个文件写着本机用户名路径 ${LOCAL_HOME_PREFIX}"
 
 # ---------- 3. 要发布的版本号 ----------
 TAG="$(sed -nE 's/.*static let releaseTag = "(v[^"]+)".*/\1/p' "$UPDATER" | head -n 1)"
