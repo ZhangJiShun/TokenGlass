@@ -111,17 +111,22 @@ extension PanelRoot {
                 })
             }
             Group {
-            if x.hasQuotaData {
+            if let accounts = x.accountRows, accounts.count >= 2 {
                 thinDivider
-            }
-            if let p5 = x.fiveHourPercent {
-                quotaRow(title: L("5h 剩余"), pct: 100 - p5, reset: x.fiveHourResetTime,
-                         tint: Theme.codex, stale: x.fiveHourIsStale == true)
-            }
-            if let pw = x.weekPercent {
-                quotaRow(title: L("周 剩余"), pct: 100 - pw, reset: x.weekResetTime,
-                         tint: Theme.codex, stale: x.weekIsStale == true)
-                cycleSpendRow("codex", reset: x.weekResetTime)
+                codexAccountQuotas(accounts)
+            } else {
+                if x.hasQuotaData {
+                    thinDivider
+                }
+                if let p5 = x.fiveHourPercent {
+                    quotaRow(title: L("5h 剩余"), pct: 100 - p5, reset: x.fiveHourResetTime,
+                             tint: Theme.codex, stale: x.fiveHourIsStale == true)
+                }
+                if let pw = x.weekPercent {
+                    quotaRow(title: L("周 剩余"), pct: 100 - pw, reset: x.weekResetTime,
+                             tint: Theme.codex, stale: x.weekIsStale == true)
+                    cycleSpendRow("codex", reset: x.weekResetTime)
+                }
             }
             // Reserve 常驻:额度行跟 5h/周排在一起;按模型紧跟额度行,不跟重置卡/plan隔开。
             if let q = x.reserveLimit, let pct = q.percentUsed {
@@ -2449,6 +2454,50 @@ extension PanelRoot {
                     if let qf = a.fableWeekPct {
                         quotaRow(title: L("周 · Fable 剩余"), pct: 100 - qf, reset: a.fableWeekResetAt,
                                  tint: .orange, stale: a.fableWeekStale == true)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 多账号的 Codex 额度：每个账号一块（角标 + 当前登录/未登录 + 邮箱/套餐 + 5h/周）。
+    @ViewBuilder
+    func codexAccountQuotas(_ accounts: [CodexAccountReport]) -> some View {
+        let shown = accounts.liveFirst.filter { !codexHideSignedOut || $0.isSignedIn }
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L("额度 · 按账号"))
+                .ink(10.5, Theme.tTertiary)
+            ForEach(Array(shown.enumerated()), id: \.element.id) { index, a in
+                if index > 0 { thinDivider }
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 6) {
+                        AccountBadge(number: a.accountBadge, tint: a.isSignedIn ? Theme.codex : Theme.tTertiary)
+                        if a.isSignedIn { Circle().fill(Theme.okGreen).frame(width: 6, height: 6) }
+                        Text(a.isSignedIn ? L("当前登录") : L("未登录"))
+                            .font(.system(size: Theme.fontSize(11), weight: .medium))
+                            .foregroundStyle(a.isSignedIn ? Theme.okGreen : Theme.warnOrange)
+                        if let email = a.accountEmail, !email.isEmpty {
+                            Text(Privacy.mask(email))
+                                .ink(10, Theme.tSecondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        if let updated = a.quotaUpdatedAt {
+                            Text((a.isSignedIn ? L("额度更新") : L("后台更新")) + " · " + Fmt.resetStamp(updated))
+                                .font(.num(Theme.fontSize(9.5)))
+                                .foregroundStyle(Theme.tTertiary)
+                        }
+                    }
+                    if let p5 = a.fiveHourPercent {
+                        quotaRow(title: L("5h 剩余"), pct: 100 - p5, reset: a.fiveHourResetTime,
+                                 tint: Theme.codex, stale: a.fiveHourIsStale == true)
+                    }
+                    if let pw = a.weekPercent {
+                        quotaRow(title: L("周 剩余"), pct: 100 - pw, reset: a.weekResetTime,
+                                 tint: Theme.codex, stale: a.weekIsStale == true)
+                        if a.isSignedIn {
+                            cycleSpendRow("codex", reset: a.weekResetTime)
+                        }
                     }
                 }
             }

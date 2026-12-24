@@ -205,7 +205,8 @@ struct WakeTargetRow: View {
                     ) {
                         orchestrator.triggerNow(item.target.id)
                     }
-                } else if p.action != .none, let resolvedEmail, !resolvedEmail.isEmpty, item.target.id.tool == "claude" {
+                } else if p.action != .none, let resolvedEmail, !resolvedEmail.isEmpty,
+                          item.target.id.tool == "claude" || (item.target.id.tool == "codex" && item.badgeNumber != nil) {
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(resolvedEmail, forType: .string)
@@ -275,12 +276,14 @@ struct WakeTargetRow: View {
         case .login:
             switch tool {
             case "claude": return L("首次需在独立命令行目录授权一次，不影响桌面版和其他账号。")
+            case "codex" where item.badgeNumber != nil: return L("将在独立临时目录完成登录并校验账号，不影响当前桌面端。")
             case AntigravityWake.toolId: return L("首次需在终端运行 agy 用 Google 账号登录一次。")
             default: return L("首次需在终端运行 codex login，用的是你平时的 Codex 账号。")
             }
         case .relogin:
             switch tool {
             case "claude": return L("命令行登录约 30 天续一次；终端授权完成后会自动恢复额度刷新与唤醒。")
+            case "codex" where item.badgeNumber != nil: return L("将在独立临时目录重新登录并校验账号，不影响当前桌面端。")
             case AntigravityWake.toolId: return L("Antigravity 命令行登录已失效；终端重新登录后点「已重登，验证」即可恢复。")
             default: return L("Codex 登录令牌已失效；终端重新登录后会自动恢复。")
             }
@@ -453,28 +456,62 @@ struct ClaudeSingleWakeBlock: View {
     }
 }
 
-/// Codex 卡底部的可折叠「自动唤醒」行（复用同一套通用组件，无重复逻辑）。
+/// Codex 卡底部的可折叠「自动唤醒」行（复用同一套通用组件；多账号时各自独立状态、开关与隔离唤醒）。
 struct CodexWakeSection: View {
     var email: String?
+    var accounts: [CodexAccountReport] = []
     @Binding var expanded: Bool
     @ObservedObject private var orchestrator = WakeOrchestrator.shared
 
+    private var items: [WakeDisplayItem] {
+        let allTargets = orchestrator.targets(for: "codex")
+        guard accounts.count >= 2 else {
+            let singleTarget = allTargets.first { $0.id == .codexDefault } ?? allTargets.first
+            guard let singleTarget else { return [] }
+            return [WakeDisplayItem(target: singleTarget, badgeNumber: nil, email: email, tint: Theme.codex)]
+        }
+        let sorted = accounts.sorted { $0.accountBadge < $1.accountBadge }
+        return sorted.map { acct in
+            let expectedId = WakeTargetID.codex(accountId: acct.accountId)
+            if let target = allTargets.first(where: { $0.id == expectedId }) {
+                return WakeDisplayItem(
+                    target: target,
+                    badgeNumber: acct.accountBadge,
+                    email: acct.accountEmail ?? orchestrator.state(for: target.id).email,
+                    tint: Theme.codex
+                )
+            }
+            return WakeDisplayItem(
+                target: WakeTargetDescriptor(
+                    id: expectedId,
+                    displayOrder: acct.accountBadge,
+                    configDir: nil,
+                    defaultLabel: acct.accountEmail ?? L("账号 %@", "\(acct.accountBadge)")
+                ),
+                badgeNumber: acct.accountBadge,
+                email: acct.accountEmail,
+                tint: Theme.codex
+            )
+        }
+    }
+
     var body: some View {
         let _ = orchestrator.revision
-        let items = orchestrator.targets(for: "codex").map { target in
-            WakeDisplayItem(target: target, badgeNumber: nil, email: email, tint: Theme.codex)
-        }
+        let resolvedItems = items
+        let isMulti = accounts.count >= 2
         VStack(alignment: .leading, spacing: 0) {
             AccountDisclosureRow(icon: "clock.arrow.circlepath", iconColor: .teal, title: L("自动唤醒"),
                                  expanded: $expanded) {
-                WakeSummaryStrip(items: items)
+                WakeSummaryStrip(items: resolvedItems)
             }
             DisclosureReveal(open: expanded) {
                 WakeGroupBody(
                     toolId: "codex",
-                    items: items,
+                    items: resolvedItems,
                     note: L("窗口结束 2 分钟后没开新会话，自动发一条消息点着新窗口"),
-                    tip: L("窗口结束后等 2 分钟，你没用 Codex，就用本机的 codex 命令行发一句最短的话把新窗口点着，一直循环。这句话不写会话记录，不算进用量统计。")
+                    tip: isMulti
+                        ? L("两个账号各自独立定时唤醒。未登录账号在隔离临时目录用本机 codex 命令行执行，不影响当前桌面端登录，也不写会话记录、不算进用量统计。")
+                        : L("窗口结束后等 2 分钟，你没用 Codex，就用本机的 codex 命令行发一句最短的话把新窗口点着，一直循环。这句话不写会话记录，不算进用量统计。")
                 )
                 .padding(.top, 4).padding(.bottom, 4)
             }

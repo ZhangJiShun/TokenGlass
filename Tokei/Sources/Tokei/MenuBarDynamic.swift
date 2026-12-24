@@ -245,22 +245,41 @@ enum MenuBarDynamic {
 
     static func accountGroup(tool: ActivityTool, usage: UsageSnapshot, shownID: String?,
                                      status: MiniPanelContent.Status, now: Date) -> MiniPanelContent.Group? {
-        guard tool == .claude, let accounts = usage.claudeStat.accountRows, accounts.count >= 2,
-              let live = accounts.first(where: \.isSignedIn),
-              let built = QuotaDialBuilder.windows(forToolID: "claude#\(live.accountBadge)", usage: usage) else { return nil }
-        var group = panelGroup(tool: tool, status: status, windows: built.windows.map(panelWindow),
-                               shownID: shownID, updated: built.updated, account: live.accountBadge, now: now)
-        group.otherAccounts = accounts.filter { $0.accountBadge != live.accountBadge }.sorted { $0.accountBadge < $1.accountBadge }.map { a in
-            let parts = (QuotaDialBuilder.windows(forToolID: "claude#\(a.accountBadge)", usage: usage)?.windows ?? [])
-                .filter { $0.id == "5h" || $0.id == "week" }
-                .map { w -> String in
-                    let label = w.id == "5h" ? "5h" : L("周")
-                    let val = w.resetPassed(now: now) ? "—" : "\(MenuBarPercent.int(w.remaining))%"
-                    return "\(label) \(val)"
-                }
-            return .init(number: a.accountBadge, text: ([L("未登录")] + parts).joined(separator: " · "))
+        if tool == .claude, let accounts = usage.claudeStat.accountRows, accounts.count >= 2,
+           let live = accounts.first(where: \.isSignedIn),
+           let built = QuotaDialBuilder.windows(forToolID: "claude#\(live.accountBadge)", usage: usage) {
+            var group = panelGroup(tool: tool, status: status, windows: built.windows.map(panelWindow),
+                                   shownID: shownID, updated: built.updated, account: live.accountBadge, now: now)
+            group.otherAccounts = accounts.filter { $0.accountBadge != live.accountBadge }.sorted { $0.accountBadge < $1.accountBadge }.map { a in
+                let parts = (QuotaDialBuilder.windows(forToolID: "claude#\(a.accountBadge)", usage: usage)?.windows ?? [])
+                    .filter { $0.id == "5h" || $0.id == "week" }
+                    .map { w -> String in
+                        let label = w.id == "5h" ? "5h" : L("周")
+                        let val = w.resetPassed(now: now) ? "—" : "\(MenuBarPercent.int(w.remaining))%"
+                        return "\(label) \(val)"
+                    }
+                return .init(number: a.accountBadge, text: ([L("未登录")] + parts).joined(separator: " · "))
+            }
+            return group
         }
-        return group
+        if tool == .codex, let accounts = usage.codexStat.accountRows, accounts.count >= 2,
+           let live = accounts.first(where: \.isSignedIn),
+           let built = QuotaDialBuilder.windows(forToolID: "codex#\(live.accountBadge)", usage: usage) {
+            var group = panelGroup(tool: tool, status: status, windows: built.windows.map(panelWindow),
+                                   shownID: shownID, updated: built.updated, account: live.accountBadge, now: now)
+            group.otherAccounts = accounts.filter { $0.accountBadge != live.accountBadge }.sorted { $0.accountBadge < $1.accountBadge }.map { a in
+                let parts = (QuotaDialBuilder.windows(forToolID: "codex#\(a.accountBadge)", usage: usage)?.windows ?? [])
+                    .filter { $0.id == "5h" || $0.id == "week" }
+                    .map { w -> String in
+                        let label = w.id == "5h" ? "5h" : L("周")
+                        let val = w.resetPassed(now: now) ? "—" : "\(MenuBarPercent.int(w.remaining))%"
+                        return "\(label) \(val)"
+                    }
+                return .init(number: a.accountBadge, text: ([L("未登录")] + parts).joined(separator: " · "))
+            }
+            return group
+        }
+        return nil
     }
 
     /// 「同时在用」的配角行：每个工具一行。有额度的取它在菜单栏会显示的那个窗口（读数过期变淡，窗口已重置不画条）；

@@ -18,6 +18,7 @@ ACCOUNT_TOOLS = ("cursor", "zed", "sub2api", "zai", "antigravity", "muse", "skyd
 LOCAL_QUOTA_ERRORS = ("antigravity_quota", "opencode_go_quota", "muse", "skydive")
 QUOTA_INSIDE_TOOL = ("devin", "minimax", "opencode")
 CLAUDE_ACCOUNT_KEYS = ("accounts", "email", "account", "org")
+CODEX_ACCOUNT_KEYS = ("account", "accounts", "vault_accounts", "email", "account_id")
 KIMI_QUOTA_KEYS = ("p5", "pw", "r5", "rw", "q_updated", "p5_stale", "pw_stale", "plan")
 CLAUDE_ANCHOR_PREFIX = "claude@"
 
@@ -76,8 +77,8 @@ def safe_payload(payload):
         if isinstance(tool, dict) and "quota" in tool:
             snapshot[key] = {k: v for k, v in tool.items() if k != "quota"}
     codex = snapshot.get("codex")
-    if isinstance(codex, dict) and "account" in codex:
-        snapshot["codex"] = {k: v for k, v in codex.items() if k != "account"}
+    if isinstance(codex, dict) and any(key in codex for key in CODEX_ACCOUNT_KEYS):
+        snapshot["codex"] = {k: v for k, v in codex.items() if k not in CODEX_ACCOUNT_KEYS}
     claude = snapshot.get("claude")
     if isinstance(claude, dict) and any(key in claude for key in CLAUDE_ACCOUNT_KEYS):
         snapshot["claude"] = {k: v for k, v in claude.items() if k not in CLAUDE_ACCOUNT_KEYS}

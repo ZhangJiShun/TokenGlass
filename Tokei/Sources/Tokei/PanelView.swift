@@ -70,6 +70,7 @@ struct PanelRoot: View {
     @State var dialAuto: [String] = []
     /// 多账号时，总览的表盘切换里不显示当前没登录的账号。
     @AppStorage("claudeHideSignedOut") var claudeHideSignedOut = false
+    @AppStorage(AppPreferences.codexHideSignedOut.name) var codexHideSignedOut = AppPreferences.codexHideSignedOut.defaultValue
     /// 面板背景的缓动光斑；关掉后静止。系统开了「减少动态效果」时也不动。
     @AppStorage("panelBackdropMotion") var backdropMotion = true
     /// 鼠标移出面板后自动收起（默认开）。固定住的面板不收。
@@ -447,7 +448,7 @@ struct PanelRoot: View {
 
     /// `toolCards` / `dialTools` 的全部输入合成一个键。
     func derivedInputsKey() -> String {
-        "\(store.usageRevision)|\(sel)|\(dialToolID)|\(dialAuto.joined(separator: ","))|\(notificationTool ?? "")|\(claudeHideSignedOut)|\(store.skin.rawValue)|\(qwenWorkQuotaEnabled)|\(openCodeGoQuotaEnabled)|\(codexResetAnnouncementsEnabled)\(antigravityResetAnnouncementsEnabled)\(claudeResetAnnouncementsEnabled)\(grokBotResetAnnouncementsEnabled)|\(toolVisibility)"
+        "\(store.usageRevision)|\(sel)|\(dialToolID)|\(dialAuto.joined(separator: ","))|\(notificationTool ?? "")|\(claudeHideSignedOut)|\(codexHideSignedOut)|\(store.skin.rawValue)|\(qwenWorkQuotaEnabled)|\(openCodeGoQuotaEnabled)|\(codexResetAnnouncementsEnabled)\(antigravityResetAnnouncementsEnabled)\(claudeResetAnnouncementsEnabled)\(grokBotResetAnnouncementsEnabled)|\(toolVisibility)"
     }
 
     /// 内容树的身份：皮肤变了就整棵重建（配色 token 是全局的，不重建的话没变化的视图不会重新取色）。
@@ -1236,6 +1237,16 @@ struct PanelRoot: View {
                                          accountNumber: a.accountBadge, accountLive: a.isSignedIn)
                 }
             }
+            if card.id == "codex", let accounts = u.codexStat.accountRows, accounts.count >= 2 {
+                return accounts.liveFirst.compactMap { a -> QuotaDialTool? in
+                    if codexHideSignedOut && !a.isSignedIn { return nil }
+                    guard let q = QuotaDialBuilder.windows(forToolID: "codex#\(a.accountBadge)", usage: u) else { return nil }
+                    return QuotaDialTool(id: "codex#\(a.accountBadge)", name: "Codex",
+                                         shortName: card.name, tint: card.tint,
+                                         windows: q.windows, plan: q.plan, updated: q.updated,
+                                         accountNumber: a.accountBadge, accountLive: a.isSignedIn)
+                }
+            }
             guard let q = QuotaDialBuilder.windows(forToolID: card.id, usage: u) else { return [] }
             return [QuotaDialTool(id: card.id, name: card.id == "claude" ? "Claude Code" : card.name,
                                   shortName: card.name, tint: card.tint,
@@ -1253,8 +1264,10 @@ struct PanelRoot: View {
             .filter { $0.id != "codex_reserve" }   // Reserve 的用量并在 Codex 详情里，不单算一行
         let lineByID = Dictionary(lines.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let shown = cards.filter { ($0.visible && $0.active) || $0.id == notificationTool }
-        // 多账号时表盘 id 是「claude#N」，工具列表里的 Claude 行仍按「claude」算有额度。
-        let windowsByID = Set(tools.map { $0.id.hasPrefix("claude#") ? "claude" : $0.id })
+        // 多账号时表盘 id 是「claude#N」/「codex#N」，工具列表行仍按「claude」/「codex」算有额度。
+        let windowsByID = Set(tools.map {
+            $0.id.hasPrefix("claude#") ? "claude" : ($0.id.hasPrefix("codex#") ? "codex" : $0.id)
+        })
         let accountLevel: Set<String> = ["cursor", "zai", "qwenwork"]
 
         let rows: [ToolListItem] = shown.map { card in

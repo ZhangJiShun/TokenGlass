@@ -61,11 +61,14 @@ final class UsageFeedLoader {
     static func runScript(args: [String] = ["--json", "--no-sync-snapshot"],
                           timeout: TimeInterval = fullScanTimeout,
                           extraEnv: [String: String] = [:]) -> UsageSnapshot? {
+        let preRunCodexAccountId = CodexAuthSwitcher.inspectCurrentAuth()?.accountId
         let run = runScriptRaw(args: args, timeout: timeout, extraEnv: extraEnv)
         if run.timedOut || run.exitCode != 0 {
             fputs("Tokei script failed: exit=\(run.exitCode) timeout=\(run.timedOut)\n\(run.stderr)\n", stderr)
             return nil
         }
+        let postRunCodexAccountId = CodexAuthSwitcher.inspectCurrentAuth()?.accountId
+        let stableCodexAccountId: String? = (preRunCodexAccountId == postRunCodexAccountId) ? preRunCodexAccountId : nil
         let payload = Data(run.stdout.utf8)
         do {
             return try autoreleasepool {
@@ -82,6 +85,9 @@ final class UsageFeedLoader {
                     normalizeClaudeQuota(&merged)
                     raw["claude"] = merged
                     ClaudeAccounts.attach(to: &raw)
+                }
+                if raw["codex"] is [String: Any] {
+                    CodexAccounts.attach(to: &raw, activeAccountId: stableCodexAccountId, allowAuthFallback: false)
                 }
                 let cleaned = try JSONSerialization.data(withJSONObject: raw)
                 let usage = try UsageSnapshot.decode(from: cleaned)

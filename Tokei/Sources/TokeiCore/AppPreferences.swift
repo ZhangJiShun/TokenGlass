@@ -44,6 +44,9 @@ public enum AppPreferences {
     public static let panelFontSize = PrefKey("panelFontSize", default: "small")
     public static let hideProjects = PrefKey("hideProjects", default: false)
     public static let claudeHideSignedOut = PrefKey("claudeHideSignedOut", default: false)
+    public static let codexHideSignedOut = PrefKey("codexHideSignedOut", default: false)
+    public static let accountsCodexSwitchExpanded = PrefKey("accountsCodexSwitchExpanded", default: false)
+    public static let accountsCodexManageExpanded = PrefKey("accountsCodexManageExpanded", default: false)
     public static let brightnessControlEnabled = PrefKey("brightnessControlEnabled", default: true)
 
     // Sync

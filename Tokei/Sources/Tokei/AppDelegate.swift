@@ -372,6 +372,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             ud.string(forKey: "tabBarMotion") ?? "",
             "\(ud.value(for: AppPreferences.hideProjects))",
             "\(ud.value(for: AppPreferences.claudeHideSignedOut))",
+            "\(ud.value(for: AppPreferences.codexHideSignedOut))",
             "\(ud.value(for: AppPreferences.aihotNewsEnabled))",
             "\(ud.value(for: AppPreferences.syncEnabled))",
             "\(ud.value(for: AppPreferences.showAllDevices))",

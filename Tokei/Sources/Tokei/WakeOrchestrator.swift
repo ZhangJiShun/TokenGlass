@@ -193,7 +193,12 @@ final class WakeOrchestrator: ObservableObject {
 
     func isAutoWakeEnabled(_ id: WakeTargetID) -> Bool {
         let key = AppPreferences.wakeTargetEnabledKey(tool: id.tool, key: id.key)
-        if UserDefaults.standard.object(forKey: key) == nil { return true }
+        if UserDefaults.standard.object(forKey: key) == nil {
+            if id.codexAccountId != nil {
+                return UserDefaults.standard.value(for: AppPreferences.codexAutoWakeEnabled)
+            }
+            return true
+        }
         return UserDefaults.standard.bool(forKey: key)
     }
 
@@ -279,9 +284,10 @@ final class WakeOrchestrator: ObservableObject {
 
     // MARK: - 外部联动事件
 
-    /// 采集器每轮读到 Codex 额度后喂入（含 `auth_expired` 信号）。
+    /// 采集器每轮读到 Codex 额度后喂入（含多账号各自的读数与 `auth_expired` 信号）。
     func observeCodex(_ codex: CodexReport) {
-        let snapshot = WakeExternalQuota(
+        let multiAccounts = codex.accountRows ?? []
+        let singleSnapshot = WakeExternalQuota(
             reset5h: codex.fiveHourIsStale == true ? nil : codex.fiveHourResetTime,
             weekUsed: codex.weekIsStale == true ? nil : codex.weekPercent,
             weekReset: codex.weekResetTime,
@@ -290,8 +296,75 @@ final class WakeOrchestrator: ObservableObject {
         )
         queue.async { [weak self] in
             guard let self, let provider = self.providers["codex"] else { return }
-            let id = WakeTargetID.codexDefault
             let now = Self.now()
+            let codexProvider = provider as? CodexWakeProvider
+
+            if multiAccounts.count >= 2 {
+                let activeId = multiAccounts.first { $0.isSignedIn }?.accountId.lowercased()
+                let knownIds = Set(multiAccounts.map { $0.accountId.lowercased() })
+                let migrated = self.migrateCodexStatesIfNeeded(activeAccountId: activeId, knownAccountIds: knownIds)
+
+                self.lock.lock()
+                let first = !self.externalQuotaReady.contains("codex")
+                self.externalQuotaReady.insert("codex")
+                self.lock.unlock()
+
+                var anyChanged = migrated
+                var pendingNotifications: [(WakeNotificationEvent, WakeTargetID, String)] = []
+                for acct in multiAccounts {
+                    let id = WakeTargetID.codex(accountId: acct.accountId)
+                    let snap = WakeExternalQuota(
+                        reset5h: acct.fiveHourIsStale == true ? nil : acct.fiveHourResetTime,
+                        weekUsed: acct.weekIsStale == true ? nil : acct.weekPercent,
+                        weekReset: acct.weekResetTime,
+                        readAt: acct.quotaUpdatedAt,
+                        authExpired: acct.loginExpired == true
+                    )
+                    self.lock.lock()
+                    var st = self.states[id] ?? WakeTargetState()
+                    let before = st
+                    self.lock.unlock()
+
+                    st.accountId = acct.accountId.lowercased()
+                    if let email = acct.accountEmail, !email.isEmpty {
+                        st.email = email
+                    }
+                    let event: WakeNotificationEvent?
+                    if let codexProvider {
+                        event = codexProvider.applyExternalQuota(snap, for: id, isActiveAccount: acct.isSignedIn, into: &st, now: now)
+                    } else {
+                        event = provider.applyExternalQuota(snap, into: &st, now: now)
+                    }
+                    if st != before {
+                        self.setState(id, st)
+                        anyChanged = true
+                    }
+                    if let event {
+                        pendingNotifications.append((event, id, L("Codex 账号 %@", "\(acct.accountBadge)")))
+                    }
+                }
+                if anyChanged {
+                    self.saveStates()
+                    self.syncAuthWatcher()
+                }
+                for (event, id, label) in pendingNotifications {
+                    self.deliverNotification(event, targetId: id, displayLabel: label)
+                }
+                if first || anyChanged {
+                    self.rearm()
+                }
+                return
+            }
+
+            // 注册表里仍有 ≥2 个 Codex 账号而本次快照暂缺 accountRows（旧缓存 / 瞬态第三方守卫）时，绝不降级折叠多账号状态。
+            let registeredCount = CodexAccounts.load().accounts.count
+            if registeredCount >= 2 {
+                return
+            }
+
+            let activeId = CodexAuthSwitcher.inspectCurrentAuth()?.accountId
+            let migrated = self.migrateCodexStatesIfNeeded(activeAccountId: activeId, knownAccountIds: activeId.map { [$0] } ?? [])
+            let id = WakeTargetID.codexDefault
             self.lock.lock()
             let first = !self.externalQuotaReady.contains("codex")
             self.externalQuotaReady.insert("codex")
@@ -299,17 +372,17 @@ final class WakeOrchestrator: ObservableObject {
             let before = st
             self.lock.unlock()
 
-            let notifyEvent = provider.applyExternalQuota(snapshot, into: &st, now: now)
+            let notifyEvent = provider.applyExternalQuota(singleSnapshot, into: &st, now: now)
 
-            if st != before {
-                self.setState(id, st)
+            if st != before || migrated {
+                if st != before { self.setState(id, st) }
                 self.saveStates()
                 self.syncAuthWatcher()
             }
             if let notifyEvent {
                 self.deliverNotification(notifyEvent, targetId: id, displayLabel: "Codex")
             }
-            if first || st != before {
+            if first || st != before || migrated {
                 self.rearm()
             }
         }
@@ -331,6 +404,66 @@ final class WakeOrchestrator: ObservableObject {
             }
             self.saveStates()
             self.rearm()
+        }
+    }
+
+    /// Codex 桌面端完成一键换号、录入、移除或对调编号后调用：
+    /// - 多账号模式：保留每个账号各自独立的窗口进度，仅做状态迁移/清理、刷新额度缓存引用并解除需重登退避；
+    /// - 单账号模式：清掉旧账号的过期/重置缓存，立刻跟随新账号。
+    func notifyCodexAccountChanged(credentialsChanged: Bool = true) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            if !credentialsChanged {
+                self.rearm()
+                self.publish()
+                return
+            }
+            if let codex = self.providers["codex"] as? CodexWakeProvider {
+                codex.resetExternalQuota()
+            }
+            let registry = CodexAccounts.load()
+            let knownIds = Set(registry.accounts.keys.map { $0.lowercased() })
+            let activeId = CodexAuthSwitcher.inspectCurrentAuth()?.accountId
+                ?? registry.activeAccountId?.lowercased()
+            let now = Self.now()
+
+            if knownIds.count >= 2 {
+                _ = self.migrateCodexStatesIfNeeded(activeAccountId: activeId, knownAccountIds: knownIds)
+                let slices = CodexAuthSwitcher.listSlices()
+                for acctId in knownIds {
+                    let id = WakeTargetID.codex(accountId: acctId)
+                    var st = self.state(for: id)
+                    let hasLocal = (acctId == activeId) || (slices[acctId] != nil)
+                    if hasLocal && st.phase == .needsLogin {
+                        st.authExpiredAt = nil
+                        st.phase = .unknown
+                        st.nextCheck = now + 5
+                        self.setState(id, st)
+                    }
+                }
+                self.saveStates()
+                self.rearm()
+                self.syncAuthWatcher()
+                self.publish()
+                return
+            }
+
+            _ = self.migrateCodexStatesIfNeeded(activeAccountId: activeId, knownAccountIds: knownIds)
+            let id = WakeTargetID.codexDefault
+            var st = self.state(for: id)
+            st.authExpiredAt = nil
+            st.lastKnownReset = nil
+            st.weekFullUntil = nil
+            st.idleSince = nil
+            if st.phase == .needsLogin || st.phase == .weekFull || st.phase == .error {
+                st.phase = .unknown
+            }
+            st.nextCheck = now + 5
+            self.setState(id, st)
+            self.saveStates()
+            self.rearm()
+            self.syncAuthWatcher()
+            self.publish()
         }
     }
 
@@ -758,7 +891,7 @@ final class WakeOrchestrator: ObservableObject {
         let now = Self.now()
         let end = initial.idleSince ?? initial.lastKnownReset ?? now
         let windowOver = (initial.lastKnownReset ?? 0) <= now
-        let active = windowOver && provider.hasRecentLocalActivity(after: end)
+        let active = windowOver && provider.hasRecentLocalActivity(for: target, after: end)
         let decision = WakeStateMachine.decidePassiveWake(
             initial,
             mode: mode,
@@ -773,6 +906,7 @@ final class WakeOrchestrator: ObservableObject {
 
         let outcome = provider.executeWake(target: target, binary: binary, now: Self.now())
         let doneAt = Self.now()
+        provider.didExecuteWake(target: target, outcome: outcome, now: doneAt)
         let applied = WakeStateMachine.applyWakeOutcome(
             st,
             outcome: outcome,
@@ -937,6 +1071,10 @@ final class WakeOrchestrator: ObservableObject {
             let num = claudeDisplayNumber(for: target)
             return L("Claude 账号 %@", "\(num)")
         }
+        if let acctId = target.id.codexAccountId {
+            let num = CodexAccounts.load().accounts[acctId]?.number ?? target.displayOrder
+            return L("Codex 账号 %@", "\(num)")
+        }
         if let group = AntigravityWakeGroup.from(target.id) {
             return "Antigravity · " + L(group.label)
         }
@@ -971,6 +1109,68 @@ final class WakeOrchestrator: ObservableObject {
         }
     }
 
+    /// 单/多账号模式切换时无缝迁移 Codex 唤醒状态，并清理已移除账号的孤儿状态。
+    @discardableResult
+    private func migrateCodexStatesIfNeeded(activeAccountId: String?, knownAccountIds: Set<String>) -> Bool {
+        let normalizedActive = activeAccountId?.lowercased()
+        let normalizedKnown = Set(knownAccountIds.map { $0.lowercased() })
+        var changed = false
+
+        lock.lock()
+        if normalizedKnown.count >= 2 {
+            if let legacy = states.removeValue(forKey: .codexDefault) {
+                changed = true
+                if let normalizedActive, normalizedKnown.contains(normalizedActive) {
+                    let targetId = WakeTargetID.codex(accountId: normalizedActive)
+                    if states[targetId] == nil {
+                        var migrated = legacy
+                        migrated.accountId = normalizedActive
+                        states[targetId] = migrated
+                    }
+                }
+            }
+            let orphanKeys = states.keys.filter { id in
+                guard let acctId = id.codexAccountId else { return false }
+                return !normalizedKnown.contains(acctId)
+            }
+            for orphan in orphanKeys {
+                states.removeValue(forKey: orphan)
+                changed = true
+            }
+        } else {
+            let acctKeys = states.keys.filter { $0.codexAccountId != nil }
+            if !acctKeys.isEmpty {
+                if states[.codexDefault] == nil {
+                    let chosenKey = normalizedActive.flatMap { id -> WakeTargetID? in
+                        let cand = WakeTargetID.codex(accountId: id)
+                        return states[cand] != nil ? cand : nil
+                    } ?? acctKeys.first
+                    if let chosenKey, let existing = states[chosenKey] {
+                        states[.codexDefault] = existing
+                    }
+                }
+                for key in acctKeys {
+                    states.removeValue(forKey: key)
+                }
+                changed = true
+            }
+        }
+        lock.unlock()
+
+        if normalizedKnown.count >= 2 {
+            let defaults = UserDefaults.standard
+            let defaultEnabled = defaults.value(for: AppPreferences.codexAutoWakeEnabled)
+            for acctId in normalizedKnown {
+                let key = AppPreferences.wakeTargetEnabledKey(tool: "codex", key: "acct_\(acctId)")
+                if defaults.object(forKey: key) == nil {
+                    defaults.set(defaultEnabled, forKey: key)
+                }
+            }
+        }
+        if changed { publish() }
+        return changed
+    }
+
     private func loadOrMigrateStates() {
         if let data = try? Data(contentsOf: stateURL),
            let store = try? JSONDecoder().decode(PersistedStore.self, from: data),
@@ -985,6 +1185,12 @@ final class WakeOrchestrator: ObservableObject {
             lock.lock()
             states = loaded
             lock.unlock()
+            let registry = CodexAccounts.load()
+            let knownIds = Set(registry.accounts.keys.map { $0.lowercased() })
+            let activeId = CodexAuthSwitcher.inspectCurrentAuth()?.accountId ?? registry.activeAccountId?.lowercased()
+            if migrateCodexStatesIfNeeded(activeAccountId: activeId, knownAccountIds: knownIds) {
+                saveStates()
+            }
             return
         }
 
@@ -1000,6 +1206,10 @@ final class WakeOrchestrator: ObservableObject {
             lock.lock()
             states = migrated
             lock.unlock()
+            let registry = CodexAccounts.load()
+            let knownIds = Set(registry.accounts.keys.map { $0.lowercased() })
+            let activeId = CodexAuthSwitcher.inspectCurrentAuth()?.accountId ?? registry.activeAccountId?.lowercased()
+            _ = migrateCodexStatesIfNeeded(activeAccountId: activeId, knownAccountIds: knownIds)
             saveStates()
         }
     }

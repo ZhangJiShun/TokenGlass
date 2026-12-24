@@ -59,6 +59,30 @@ public enum TokeiPaths {
     public static func claudeSwitchBackupsDir(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         tokeiDir(env: env).appendingPathComponent("backups/claude-desktop-slices", isDirectory: true)
     }
+    public static func codexHomeDir(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = env["CODEX_HOME"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return homeDirectory(env: env).appendingPathComponent(".codex", isDirectory: true)
+    }
+    public static func codexAccountsFile(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = env["TOKEI_CODEX_ACCOUNTS_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return tokeiDir(env: env).appendingPathComponent("codex_accounts.json")
+    }
+    public static func codexSwitchVaultDir(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = env["TOKEI_CODEX_SWITCH_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
+        }
+        return tokeiDir(env: env).appendingPathComponent("codex-auth-slices", isDirectory: true)
+    }
+    public static func codexSwitchBackupsDir(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        tokeiDir(env: env).appendingPathComponent("backups/codex-switch", isDirectory: true)
+    }
+    public static func codexAuthMutationLockFile(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        tokeiDir(env: env).appendingPathComponent("codex-auth.lock")
+    }
     /// 单文件采集器（供独立命令行和其他设备用；App 自己跑包里的 collector 目录）。
     public static var collectorScriptFile: URL { tokeiDir().appendingPathComponent("tokei-collector.pyz") }
     public static var scriptVersionFile: URL { tokeiDir().appendingPathComponent("script.version") }

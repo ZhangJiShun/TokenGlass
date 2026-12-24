@@ -540,18 +540,61 @@ struct CodexReport: Codable {
     var resetCards: CodexResetCardSet?
     /// 实时额度查询被拒（HTTP 401/403，登录失效）：提前提示重登，不必等自动唤醒失败。
     var loginExpired: Bool?
+    /// 保存了两个及以上 Codex 账号时按账号拆开的实时额度；顶层字段始终对应当前登录号。
+    var accountRows: [CodexAccountReport]?
 
     private enum CodingKeys: String, CodingKey {
         case periods = "ranges", reservePeriods = "reserve_ranges", reserveLimit = "reserve_quota"
         case fiveHourPercent = "p5", weekPercent = "pw", fiveHourResetTime = "r5", weekResetTime = "rw"
         case quotaUpdatedAt = "q_updated", fiveHourIsStale = "p5_stale", weekIsStale = "pw_stale"
         case planName = "plan", accountLabel = "account", resetCards = "reset_cards"
-        case loginExpired = "auth_expired"
+        case loginExpired = "auth_expired", accountRows = "accounts"
     }
 
 
     var hasQuotaData: Bool {
         fiveHourPercent != nil || weekPercent != nil || reserveLimit != nil || (resetCards?.cardCount ?? 0) > 0
+            || (accountRows?.contains { $0.fiveHourPercent != nil || $0.weekPercent != nil } ?? false)
+    }
+}
+
+/// 单个 Codex / ChatGPT 官方账号的额度与订阅信息。`accountBadge` 是界面上的角标数字（①②…）。
+struct CodexAccountReport: Codable, Equatable, Identifiable {
+    var accountId: String
+    var accountBadge: Int
+    var isSignedIn: Bool
+    var fiveHourPercent: Double?
+    var weekPercent: Double?
+    var fiveHourResetTime: Int?
+    var weekResetTime: Int?
+    var quotaUpdatedAt: Int?
+    var fiveHourIsStale: Bool?
+    var weekIsStale: Bool?
+    var planName: String?
+    var accountEmail: String?
+    var subscriptionEndsAt: Int?
+    var resetCards: CodexResetCardSet?
+    var loginExpired: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case accountId = "account_id", accountBadge = "number", isSignedIn = "live"
+        case fiveHourPercent = "p5", weekPercent = "pw"
+        case fiveHourResetTime = "r5", weekResetTime = "rw"
+        case quotaUpdatedAt = "q_updated", fiveHourIsStale = "p5_stale", weekIsStale = "pw_stale"
+        case planName = "plan", accountEmail = "email", subscriptionEndsAt = "subscription_until"
+        case resetCards = "reset_cards", loginExpired = "auth_expired"
+    }
+
+    var id: String { accountId }
+}
+
+extension Array where Element == CodexAccountReport {
+    /// 正在登录的排最前，其余按编号。
+    var liveFirst: [CodexAccountReport] {
+        sorted { a, b in
+            if a.isSignedIn != b.isSignedIn { return a.isSignedIn }
+            return a.accountBadge < b.accountBadge
+        }
     }
 }
 
@@ -564,7 +607,7 @@ struct CodexLoginInfo: Codable, Equatable {
     }
 }
 
-struct CodexResetCardSet: Codable {
+struct CodexResetCardSet: Codable, Equatable {
     var cardCount: Int
     var expiryTimes: [Int]
     var updatedEpoch: Int?

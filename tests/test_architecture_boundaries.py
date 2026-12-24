@@ -31,6 +31,8 @@ PURE_MODEL_AND_LOGIC_FILES = (
     "AutoWakeCore.swift",
     "BrightnessLogic.swift",
     "ClaudeDesktopSwitcher.swift",
+    "CodexAuthSwitcher.swift",
+    "CodexDesktopStateBridge.swift",
     "CodexWakeCore.swift",
     "WakeCore.swift",
     "DashboardAggregator.swift",

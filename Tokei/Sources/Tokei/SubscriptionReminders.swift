@@ -12,7 +12,8 @@ import UserNotifications
 enum AccountVisibility {
     /// 有任何可显示的东西才出 Codex 卡（没装 Codex 的人不用看到一张空卡）。
     static func codex(_ c: CodexReport) -> Bool {
-        c.fiveHourPercent != nil || c.weekPercent != nil || c.accountLabel != nil || c.planName != nil || c.loginExpired == true
+        c.fiveHourPercent != nil || c.weekPercent != nil || c.accountLabel != nil || c.planName != nil
+            || c.loginExpired == true || !(c.accountRows?.isEmpty ?? true)
     }
     /// 读到过额度、或有账号信息才出 Antigravity 卡。
     static func antigravity(_ q: ProviderQuotaReport) -> Bool { q.isAvailable || q.accountLabel != nil || q.planName != nil }
@@ -41,7 +42,13 @@ enum SubscriptionCatalog {
                 cycle: .from(billingInterval: claude.billingCycle),
                 quotaFresh: (claude.fiveHourPct != nil && claude.fiveHourStale != true) || (claude.weekPct != nil && claude.weekStale != true)))
         }
-        if AccountVisibility.codex(usage.codexStat) { list.append(codexEntry(usage.codexStat)) }
+        if let rows = usage.codexStat.accountRows, !rows.isEmpty {
+            for a in rows.sorted(by: { $0.accountBadge < $1.accountBadge }) {
+                list.append(codexAccountEntry(a))
+            }
+        } else if AccountVisibility.codex(usage.codexStat) {
+            list.append(codexEntry(usage.codexStat))
+        }
         if AccountVisibility.antigravity(usage.antigravityStat) { list.append(antigravityEntry(usage.antigravityStat)) }
         let bot = usage.grokBotStat.quotaSnapshot
         if AccountVisibility.grokBot(bot, queryEnabled: defaults.bool(forKey: "grokBotQuotaEnabled")) {
@@ -70,6 +77,14 @@ enum SubscriptionCatalog {
             account: email, plan: codex.planName?.uppercased(),
             until: codex.accountLabel?.subscriptionEndsAt.flatMap { $0 > 0 ? $0 : nil }, source: .official,
             quotaFresh: (codex.fiveHourPercent != nil && codex.fiveHourIsStale != true) || (codex.weekPercent != nil && codex.weekIsStale != true))
+    }
+
+    static func codexAccountEntry(_ a: CodexAccountReport) -> SubscriptionEntry {
+        SubscriptionEntry(
+            id: "codex:\(a.accountId.lowercased())", tool: "codex", toolName: "Codex",
+            account: a.accountEmail ?? L("账号 %@", "\(a.accountBadge)"), plan: a.planName?.uppercased(),
+            until: a.subscriptionEndsAt.flatMap { $0 > 0 ? $0 : nil }, source: .official,
+            quotaFresh: (a.fiveHourPercent != nil && a.fiveHourIsStale != true) || (a.weekPercent != nil && a.weekIsStale != true))
     }
 
     static func antigravityEntry(_ q: ProviderQuotaReport) -> SubscriptionEntry {

@@ -74,6 +74,19 @@ enum QuotaDialBuilder {
                               qf: a.fableWeekPct, qfReset: a.fableWeekResetAt, qfStale: a.fableWeekStale)
             return w.isEmpty ? nil : (w, nil, a.quotaUpdatedAt)
         }
+        // 「codex#2」= Codex 的第 2 个账号（切片仓保存了多个账号时才有）。
+        if id.hasPrefix("codex#"), let number = Int(id.dropFirst(6)),
+           let a = u.codexStat.accountRows?.first(where: { $0.accountBadge == number }) {
+            if let p = a.fiveHourPercent {
+                w.append(.init(id: "5h", title: "5h", remaining: 100 - p, reset: a.fiveHourResetTime,
+                               windowMinutes: 300, stale: a.fiveHourIsStale == true))
+            }
+            if let p = a.weekPercent {
+                w.append(.init(id: "week", title: L("周"), remaining: 100 - p, reset: a.weekResetTime,
+                               windowMinutes: 10080, stale: a.weekIsStale == true))
+            }
+            return w.isEmpty ? nil : (w, a.planName, a.quotaUpdatedAt)
+        }
         switch id {
         case "claude":
             let c = u.claudeStat
@@ -169,14 +182,20 @@ enum QuotaDialBuilder {
         return w
     }
 
-    /// 表盘当前选中的工具。「claude」这个旧选择在多账号时落到「当前登录」的账号上。
+    /// 表盘当前选中的工具。「claude」/「codex」旧选择在多账号时各自落到对应工具「当前登录」的账号上。
     static func resolve(selection id: String, in tools: [QuotaDialTool]) -> QuotaDialTool? {
         if let hit = tools.first(where: { $0.id == id }) { return hit }
-        let accounts = tools.filter { $0.accountNumber != nil }
-        let preferred = accounts.first(where: { $0.accountLive == true }) ?? accounts.first
-        // 旧的「claude」选择、或还没选过时，多账号落在当前登录的账号上，而不是排在最前的那个。
-        if id == "claude" || id.hasPrefix("claude#"), let preferred { return preferred }
-        if let first = tools.first, first.accountNumber != nil, let preferred { return preferred }
+        func preferred(prefix: String) -> QuotaDialTool? {
+            let group = tools.filter { $0.accountNumber != nil && $0.id.hasPrefix(prefix) }
+            return group.first(where: { $0.accountLive == true }) ?? group.first
+        }
+        if id == "claude" || id.hasPrefix("claude#"), let hit = preferred(prefix: "claude#") { return hit }
+        if id == "codex" || id.hasPrefix("codex#"), let hit = preferred(prefix: "codex#") { return hit }
+        if let first = tools.first, first.accountNumber != nil,
+           let base = first.id.split(separator: "#").first,
+           let hit = preferred(prefix: "\(base)#") {
+            return hit
+        }
         return tools.first
     }
 

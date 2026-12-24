@@ -21,6 +21,16 @@ public struct WakeTargetID: Codable, Hashable, Sendable {
         WakeTargetID(tool: "claude", key: "acct\(slot)")
     }
 
+    public static func codex(accountId: String) -> WakeTargetID {
+        WakeTargetID(tool: "codex", key: "acct_\(accountId.lowercased())")
+    }
+
+    public var codexAccountId: String? {
+        guard tool == "codex", key.hasPrefix("acct_") else { return nil }
+        let id = String(key.dropFirst(5))
+        return id.isEmpty ? nil : id
+    }
+
     public static let codexDefault = WakeTargetID(tool: "codex", key: "default")
 }
 
@@ -1117,4 +1127,10 @@ public protocol WakeProvider: AnyObject {
 
 public extension WakeProvider {
     var readsQuotaForFree: Bool { false }
+
+    func hasRecentLocalActivity(for target: WakeTargetDescriptor, after epoch: Int) -> Bool {
+        hasRecentLocalActivity(after: epoch)
+    }
+
+    func didExecuteWake(target: WakeTargetDescriptor, outcome: WakeExecutionOutcome, now: Int) {}
 }

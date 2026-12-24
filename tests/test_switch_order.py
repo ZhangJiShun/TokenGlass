@@ -401,7 +401,10 @@ class PlanFourTests(unittest.TestCase):
     def test_hidden_pages_do_not_load_or_go_online(self):
         p = panel()
         self.assertIn("panelVisible: store.popoverVisible && m == mode", p, "资讯藏在后面时不联网、不算在看")
-        self.assertIn(".onPageShown { sync.refresh() }", read("AccountsPageView.swift"))
+        accounts_src = read("AccountsPageView.swift")
+        self.assertIn(".onPageShown {", accounts_src)
+        self.assertIn("sync.refresh()", accounts_src)
+        self.assertIn("codexSync.refresh()", accounts_src)
         self.assertNotIn(".onAppear { sync.refresh() }", read("AccountsPageView.swift"))
         history = read("QuotaHistoryView.swift")
         self.assertRegex(history, r"\.onPageShown \{\s*guard Date\(\)\.timeIntervalSince\(loadRequestedAt\) > 30 else \{ return \}[\s\S]{0,80}onLoad\(\)",
@@ -578,7 +581,7 @@ class OnChangeSnapshotGuardTests(unittest.TestCase):
     _REF_WRAPPER_RE = re.compile(r"@(?:State|AppStorage|ObservedObject|StateObject|EnvironmentObject)\b")
     _REF_TYPE_NAMES = {
         "Store", "StoreGate", "PanelSizingContext", "TabBarFoldModel", "PanelTrimModel",
-        "NewsStore", "QuotaTrailStore", "Updater", "LoginItemManager", "AccountSync",
+        "NewsStore", "QuotaTrailStore", "Updater", "LoginItemManager", "AccountSync", "CodexAccountSync",
         "MonitorKeyControl", "BrightnessModel", "RefreshTimestampModel", "ToolScrollMetrics",
         "DerivedCache", "FrameCache",
     }

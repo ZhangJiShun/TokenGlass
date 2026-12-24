@@ -14,6 +14,7 @@ struct AccountsPageView: View {
         self.onOpenSettings = onOpenSettings
     }
     @ObservedObject private var sync = AccountSync.shared
+    @ObservedObject private var codexSync = CodexAccountSync.shared
     @AppStorage("grokLiveQuotaEnabled") private var grokLiveQuotaEnabled = false
     @AppStorage("grokBotQuotaEnabled") private var grokBotQuotaEnabled = false
 
@@ -34,7 +35,7 @@ struct AccountsPageView: View {
                     .id(SubscriptionCatalog.cardScrollID(tool: "claude"))
             }
             if let codex = usage?.codexStat, CodexAccountCard.hasContent(codex) {
-                CodexAccountCard(codex: codex).staggerIn(2)
+                CodexAccountCard(codex: codex, sync: codexSync, onChange: { store.refresh() }).staggerIn(2)
                     .id(SubscriptionCatalog.cardScrollID(tool: "codex"))
             }
             if let agy = usage?.antigravityStat, AntigravityAccountCard.isVisible(agy) {
@@ -53,7 +54,10 @@ struct AccountsPageView: View {
             }
         }
         // 每次真正切到账号页再读一遍会话同步状态（常驻页切回来不会再有 onAppear，预搭着的时候也不读）。
-        .onPageShown { sync.refresh() }
+        .onPageShown {
+            sync.refresh()
+            codexSync.refresh()
+        }
     }
 }
 

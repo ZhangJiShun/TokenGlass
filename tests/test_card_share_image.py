@@ -8,10 +8,10 @@ SRC = ROOT / "Tokei" / "Sources" / "Tokei"
 
 # 这些调用画的是额度（剩余百分比、额度提示、套餐、额外重置预告）。
 QUOTA_CALLS = ("quotaRow(", "providerQuotaContent(", "quotaStateNotice(", "resetAnnouncements(",
-               "claudeAccountQuotas(", "staleQuotaFootnote(", "codexResetCardsRow(", "grokProductShareRow(")
+               "claudeAccountQuotas(", "codexAccountQuotas(", "staleQuotaFootnote(", "codexResetCardsRow(", "grokProductShareRow(")
 # 额度组件自己的实现、没有小相机的卡片（千问办公只有额度）里出现上面的调用不算。
 HELPER_FUNCS = {
-    "resetAnnouncements", "providerQuotaContent", "claudeAccountQuotas", "claudeQuotaStatus",
+    "resetAnnouncements", "providerQuotaContent", "claudeAccountQuotas", "codexAccountQuotas", "claudeQuotaStatus",
     "grokQuotaStatus", "grokAuthExpiredNotice", "qwenWorkBlock", "qwenWorkSegmentRow",
     "qwenWorkSharedBlock", "qwenWorkQuotaStatus", "quotaRow", "staleQuotaFootnote", "codexResetCardsRow",
 }

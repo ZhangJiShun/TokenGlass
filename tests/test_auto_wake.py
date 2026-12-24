@@ -80,6 +80,31 @@ class AutoWakeTests(unittest.TestCase):
         self.assertIn('"--ignore-user-config"', source)
         self.assertIn('"read-only"', source)
         self.assertIn('"OPENAI_API_KEY"', source)
+        self.assertIn('"CODEX_HOME"', source)
+
+    @skip_unless_macos_swift()
+    def test_codex_multi_account_isolated_wake_provider(self):
+        import tempfile
+        from pathlib import Path
+
+        provider_src = (SRC / "CodexWakeProvider.swift").read_text(encoding="utf-8")
+        provider_src = provider_src.replace("import TokeiUpdateSecurity\n", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            stripped = Path(tmp) / "CodexWakeProvider.swift"
+            stripped.write_text(provider_src, encoding="utf-8")
+            result = run_swift_check(
+                [
+                    CORE_SRC / "WakeCore.swift",
+                    CORE_SRC / "CodexWakeCore.swift",
+                    CORE_SRC / "AtomicFileStore.swift",
+                    CORE_SRC / "TokeiPaths.swift",
+                    CORE_SRC / "CodexAuthSwitcher.swift",
+                    SRC.parent / "TokeiUpdateSecurity" / "ShellEscaping.swift",
+                    stripped,
+                    SWIFT_TESTS_DIR / "CodexWakeProviderCheck.swift",
+                ]
+            )
+            self.assertIn("codex wake provider checks passed", result.stdout)
 
     def test_no_extra_quota_reads_and_no_legacy_spin_bug(self):
         # 打开账号页不强制重读 /usage；客户端已有新读数的账号窗口中途不打接口；

@@ -9,47 +9,312 @@ private struct CardDivider: View {
 
 struct CodexAccountCard: View {
     var codex: CodexReport
+    @ObservedObject var sync: CodexAccountSync = .shared
+    var onChange: () -> Void = {}
     var now: Int = Int(Date().timeIntervalSince1970)
+
+    @State private var picked: Int? = ProcessInfo.processInfo.environment["TOKEI_CODEX_ACCOUNT_SEGMENT"].flatMap { Int($0) }
     @AppStorage("accountsCodexWakeExpanded") private var wakeExpanded = AccountsShot.expand
+    @AppStorage(AppPreferences.accountsCodexSwitchExpanded.name) private var switchExpanded = AccountsShot.expand
+    @AppStorage(AppPreferences.accountsCodexManageExpanded.name) private var manageExpanded = AccountsShot.expand
+    @State private var syncCollapsedWhileBusy = false
+    @State private var reloginRequestToken = 0
 
     /// 有任何可显示的东西才出这张卡（没装 Codex 的人不用看到一张空卡）。
     static func hasContent(_ c: CodexReport) -> Bool { AccountVisibility.codex(c) }
 
-    private var windows: [AccountWindow] {
+    private var singleWindows: [AccountWindow] {
         [AccountWindow(id: "5h", title: "5h", remaining: remainingPercent(codex.fiveHourPercent), reset: codex.fiveHourResetTime, tier: 0,
                        stale: codex.fiveHourIsStale == true, minutes: 300),
          AccountWindow(id: "week", title: L("周"), remaining: remainingPercent(codex.weekPercent), reset: codex.weekResetTime, tier: 1,
                        stale: codex.weekIsStale == true, minutes: 10_080)]
     }
 
+    private func windows(for a: CodexAccountReport) -> [AccountWindow] {
+        [AccountWindow(id: "5h", title: "5h", remaining: remainingPercent(a.fiveHourPercent), reset: a.fiveHourResetTime, tier: 0,
+                       stale: a.fiveHourIsStale == true, minutes: 300, readAt: a.isSignedIn ? nil : a.quotaUpdatedAt),
+         AccountWindow(id: "week", title: L("周"), remaining: remainingPercent(a.weekPercent), reset: a.weekResetTime, tier: 1,
+                       stale: a.weekIsStale == true, minutes: 10_080)]
+    }
+
     var body: some View {
+        let all = codex.accountRows ?? []
+        let order = AccountSegment.order(numbers: all.map(\.accountBadge), live: all.filter(\.isSignedIn).map(\.accountBadge))
+        let accounts = order.compactMap { n in all.first { $0.accountBadge == n } }
+        let shown = AccountSegment.shown(numbers: accounts.map(\.accountBadge),
+                                         live: accounts.filter(\.isSignedIn).map(\.accountBadge), picked: picked)
         SurfaceCard(tint: Theme.codex) {
             VStack(alignment: .leading, spacing: 10) {
-                ToolCardHeader(mark: .tool(.codex), name: "Codex") { EmptyView() }
-                AccountIdentityLine(identity: codex.accountLabel?.accountEmail, plan: codex.planName, tint: Theme.codex,
-                                    status: codex.loginExpired == true
-                                        ? (L("登录已过期"), Theme.warnOrange)
-                                        : (L("当前"), Theme.okGreen))
-                if codex.fiveHourPercent == nil && codex.weekPercent == nil {
-                    CardNote(text: L("还没读到额度"))
-                } else {
-                    AccountWindowsView(windows: windows, tint: Theme.codex)
-                    AccountPaceLine(windows: windows)
-                }
-                if codex.loginExpired == true {
-                    QuotaAuthDiagnosticBanner(
-                        message: L("Codex 登录已失效，实时额度暂停更新"),
-                        buttonTitle: L("去重新登录")
-                    ) {
-                        withAnimation(Motion.disclose(opening: true)) { wakeExpanded = true }
+                ToolCardHeader(mark: .tool(.codex), name: "Codex") {
+                    if accounts.count >= 2, let shown {
+                        ChoiceSegmented(options: accounts.map { ($0.accountBadge, $0.isSignedIn ? L("当前") : L("未登录")) },
+                                        selection: Binding(get: { shown }, set: { v in withAnimation(Motion.page) { picked = v } }),
+                                        badge: { $0 })
+                            .frame(width: 168)
+                    } else {
+                        EmptyView()
                     }
                 }
-                AccountSubscriptionSlot(base: SubscriptionCatalog.codexEntry(codex), now: now)
-                UpdatedLine(updated: codex.quotaUpdatedAt)
-                CardDivider()
-                CodexWakeSection(email: codex.accountLabel?.accountEmail, expanded: $wakeExpanded)
+                if accounts.count >= 2, let account = accounts.first(where: { $0.accountBadge == shown }) {
+                    multiAccountBody(account)
+                        .id(account.accountBadge)
+                        .transition(.opacity)
+                    CardDivider()
+                    multiSharedRows(accounts, pickedAccount: account)
+                } else {
+                    singleAccountBody
+                }
             }
         }
+        .onChange(of: Self.syncPhaseKind(sync.phase)) { _ in syncCollapsedWhileBusy = false }
+    }
+
+    @ViewBuilder
+    private var singleAccountBody: some View {
+        let syncBusy = sync.phase != .idle
+        let syncOpen = syncBusy ? !syncCollapsedWhileBusy : switchExpanded
+        AccountIdentityLine(identity: codex.accountLabel?.accountEmail, plan: codex.planName, tint: Theme.codex,
+                            status: codex.loginExpired == true
+                                ? (L("登录已过期"), Theme.warnOrange)
+                                : (L("当前"), Theme.okGreen))
+        if codex.fiveHourPercent == nil && codex.weekPercent == nil {
+            CardNote(text: L("还没读到额度"))
+        } else {
+            AccountWindowsView(windows: singleWindows, tint: Theme.codex)
+            AccountPaceLine(windows: singleWindows)
+        }
+        if codex.loginExpired == true {
+            QuotaAuthDiagnosticBanner(
+                message: L("Codex 登录已失效，实时额度暂停更新"),
+                buttonTitle: L("去重新登录")
+            ) {
+                withAnimation(Motion.disclose(opening: true)) { wakeExpanded = true }
+            }
+        }
+        AccountSubscriptionSlot(base: SubscriptionCatalog.codexEntry(codex), now: now)
+        UpdatedLine(updated: codex.quotaUpdatedAt)
+        CardDivider()
+        VStack(alignment: .leading, spacing: 4) {
+            CodexWakeSection(email: codex.accountLabel?.accountEmail, expanded: $wakeExpanded)
+            VStack(alignment: .leading, spacing: 0) {
+                AccountDisclosureRow(icon: "arrow.triangle.2.circlepath", iconColor: .indigo, title: L("多账号切号"),
+                                     expanded: Binding(get: { syncOpen }, set: { v in
+                                         if syncBusy { syncCollapsedWhileBusy = !v } else { switchExpanded = v }
+                                     })) {
+                    if syncBusy {
+                        CodexSessionSyncChip(sync: sync, hasTargetSlice: false, hasExpired: false)
+                    } else {
+                        Text(L("添加第二个账号"))
+                            .font(.system(size: Theme.fontSize(10.5)))
+                            .foregroundStyle(Theme.tTertiary)
+                    }
+                }
+                DisclosureReveal(open: syncOpen) {
+                    CodexSessionSyncSection(
+                        sync: sync,
+                        target: nil,
+                        isSingleAccount: true,
+                        onCompleted: onChange
+                    )
+                    .padding(.top, 8)
+                }
+            }
+        }
+    }
+
+    private func multiAccountBody(_ a: CodexAccountReport) -> some View {
+        let list = windows(for: a)
+        return VStack(alignment: .leading, spacing: 10) {
+            AccountIdentityLine(identity: a.accountEmail ?? L("账号 %@", "\(a.accountBadge)"), plan: a.planName, tint: Theme.codex,
+                                status: a.isSignedIn ? (L("当前登录"), Theme.okGreen) : (L("未登录"), Theme.warnOrange))
+            if a.fiveHourPercent == nil && a.weekPercent == nil {
+                CardNote(text: L("还没读到额度"))
+            } else {
+                AccountWindowsView(windows: list, tint: Theme.codex)
+                if a.loginExpired != true { AccountPaceLine(windows: list) }
+            }
+            if a.loginExpired == true {
+                QuotaAuthDiagnosticBanner(
+                    message: L("后台登录令牌已失效，实时额度暂停更新"),
+                    buttonTitle: L("去重新登录")
+                ) {
+                    withAnimation(Motion.disclose(opening: true)) {
+                        syncCollapsedWhileBusy = false
+                        switchExpanded = true
+                        reloginRequestToken &+= 1
+                    }
+                }
+            }
+            AccountSubscriptionSlot(base: SubscriptionCatalog.codexAccountEntry(a), now: now)
+            UpdatedLine(updated: a.quotaUpdatedAt)
+        }
+    }
+
+    @ViewBuilder
+    private func multiSharedRows(_ accounts: [CodexAccountReport], pickedAccount: CodexAccountReport) -> some View {
+        let liveAccount = accounts.first { $0.isSignedIn }
+        let targetAccount = (!pickedAccount.isSignedIn ? pickedAccount : nil) ?? accounts.first { !$0.isSignedIn }
+        let target = targetAccount.map {
+            CodexSwitchTarget(number: $0.accountBadge, accountId: $0.accountId, email: $0.accountEmail)
+        }
+        let hasExpired = accounts.contains { $0.loginExpired == true }
+        let hasTargetSlice = target.map { sync.hasSlice(forAccountId: $0.accountId) } ?? false
+        let syncBusy = sync.phase != .idle
+        let syncOpen = syncBusy ? !syncCollapsedWhileBusy : switchExpanded
+
+        VStack(alignment: .leading, spacing: 4) {
+            CodexWakeSection(
+                email: liveAccount?.accountEmail ?? codex.accountLabel?.accountEmail,
+                accounts: accounts,
+                expanded: $wakeExpanded
+            )
+            VStack(alignment: .leading, spacing: 0) {
+                AccountDisclosureRow(icon: "arrow.triangle.2.circlepath", iconColor: .indigo, title: L("换号与同步"),
+                                     expanded: Binding(get: { syncOpen }, set: { v in
+                                         if syncBusy { syncCollapsedWhileBusy = !v } else { switchExpanded = v }
+                                     })) {
+                    CodexSessionSyncChip(sync: sync, hasTargetSlice: hasTargetSlice, hasExpired: hasExpired)
+                }
+                DisclosureReveal(open: syncOpen) {
+                    CodexSessionSyncSection(
+                        sync: sync,
+                        target: target,
+                        pickedAccount: pickedAccount,
+                        isSingleAccount: false,
+                        hasExpiredAccount: hasExpired,
+                        reloginRequestToken: reloginRequestToken,
+                        onReloginRequestHandled: { reloginRequestToken = 0 },
+                        onCompleted: onChange
+                    )
+                    .padding(.top, 8)
+                }
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                AccountDisclosureRow(icon: "person.text.rectangle", iconColor: .blue, title: L("账号管理"),
+                                     expanded: $manageExpanded) {
+                    Text(L("编号、邮箱 / 订阅"))
+                        .font(.system(size: Theme.fontSize(10.5)))
+                        .foregroundStyle(Theme.tTertiary)
+                }
+                DisclosureReveal(open: manageExpanded) {
+                    CodexAccountManageGroup(
+                        accounts: accounts,
+                        sync: sync,
+                        onAddAccount: {
+                            withAnimation(Motion.disclose(opening: true)) {
+                                syncCollapsedWhileBusy = false
+                                switchExpanded = true
+                            }
+                            sync.startPrepareCapture(for: nil)
+                        },
+                        onChange: onChange
+                    )
+                    .padding(.top, 4).padding(.bottom, 4)
+                }
+            }
+        }
+    }
+
+    private static func syncPhaseKind(_ phase: CodexAccountSync.Phase) -> Int {
+        switch phase {
+        case .idle: return 0
+        case .running: return 1
+        case .awaitingLogin: return 2
+        case .blocked: return 3
+        case .done: return 4
+        case .failed: return 5
+        }
+    }
+}
+
+struct CodexAccountManageGroup: View {
+    var accounts: [CodexAccountReport]
+    @ObservedObject var sync: CodexAccountSync
+    var onAddAccount: () -> Void
+    var onChange: () -> Void
+    @AppStorage(AppPreferences.codexHideSignedOut.name) private var hideSignedOut = AppPreferences.codexHideSignedOut.defaultValue
+
+    var body: some View {
+        let sorted = accounts.sorted { $0.accountBadge < $1.accountBadge }
+        AccountInsetGroup {
+            ForEach(Array(sorted.enumerated()), id: \.element.id) { index, a in
+                if index > 0 { Rectangle().fill(Theme.separator).frame(height: 0.5).padding(.leading, 24) }
+                HStack(spacing: 8) {
+                    AccountBadge(number: a.accountBadge, tint: a.isSignedIn ? Theme.codex : Theme.tTertiary, size: 16)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(a.isSignedIn ? L("当前登录") : L("未登录"))
+                            .font(.system(size: Theme.fontSize(11.5)))
+                            .foregroundStyle(a.isSignedIn ? Theme.okGreen : Theme.warnOrange)
+                        Text(Self.profileLine(a))
+                            .font(.num(Theme.fontSize(9.5)))
+                            .foregroundStyle(Theme.tTertiary)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                    Spacer(minLength: 8)
+                    if !a.isSignedIn {
+                        Button {
+                            sync.removeAccount(accountId: a.accountId, onCompleted: onChange)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: Theme.fontSize(10)))
+                                .foregroundStyle(Theme.tSecondary)
+                                .frame(width: 22, height: 22)
+                                .background(Circle().fill(Theme.controlFill))
+                        }
+                        .buttonStyle(.plain)
+                        .tip(L("从本机切片仓移除此账号"))
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            if sorted.count == 2 {
+                Rectangle().fill(Theme.separator).frame(height: 0.5)
+                HStack {
+                    Text(L("编号按首次录入先后排"))
+                        .ink(10, Theme.tSecondary)
+                    Spacer(minLength: 8)
+                    SettingsActionButton(icon: "arrow.left.arrow.right", title: L("对调编号")) {
+                        let swapped = CodexAccounts.mutate { registry in
+                            CodexAccounts.swapNumbers(sorted[0].accountId, sorted[1].accountId, in: &registry)
+                        }
+                        if swapped {
+                            WakeOrchestrator.shared.notifyCodexAccountChanged(credentialsChanged: false)
+                            onChange()
+                        }
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+            Rectangle().fill(Theme.separator).frame(height: 0.5)
+            HStack {
+                Text(L("还可继续录入其他 ChatGPT 账号"))
+                    .ink(10, Theme.tSecondary)
+                Spacer(minLength: 8)
+                SettingsActionButton(icon: "plus", title: L("添加账号"), action: onAddAccount)
+            }
+            .padding(.vertical, 8)
+            Rectangle().fill(Theme.separator).frame(height: 0.5)
+            HStack {
+                Text(L("总览里隐藏未登录的账号"))
+                    .ink(11, Theme.tPrimary)
+                Spacer(minLength: 8)
+                Toggle("", isOn: $hideSignedOut)
+                    .toggleStyle(PanelSwitchStyle(compact: true))
+                    .labelsHidden()
+                    .fixedSize()
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    static func profileLine(_ a: CodexAccountReport) -> String {
+        var parts = [a.accountEmail, a.planName?.uppercased()].compactMap { $0 }.filter { !$0.isEmpty }
+        if let until = a.subscriptionEndsAt, until > 0 {
+            let f = DateFormatter()
+            f.dateFormat = "MM-dd"
+            parts.append(L("%@ 到期", f.string(from: Date(timeIntervalSince1970: TimeInterval(until)))))
+        }
+        return parts.isEmpty ? L("账号 %@", String(a.accountId.prefix(8)) + "…") : parts.joined(separator: " · ")
     }
 }
 

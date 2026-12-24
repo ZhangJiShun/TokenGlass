@@ -6,11 +6,14 @@
 """
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+from urllib.parse import urlencode
 
 from . import common
 from ..core import paths
@@ -19,8 +22,11 @@ from ..core.timeutil import parse_timestamp
 USAGE_URL = "https://chatgpt.com/backend-api/wham/usage"
 RESET_CARDS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits"
 SUBSCRIPTION_URL = "https://chatgpt.com/backend-api/accounts/check/v4-2023-04-27"
+TOKEN_REFRESH_URL = "https://auth.openai.com/oauth/token"
+OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
 MAX_BYTES = 256 * 1024
 TIMEOUT = 3
+REFRESH_TIMEOUT = 5
 
 LIVE_TTL = 300                 # 实时额度 5 分钟内不重复问
 FAILURE_BACKOFF = 300          # 联网失败后 5 分钟内不再问，用缓存兜底
@@ -28,11 +34,14 @@ EXHAUSTED_RECHECK = 3600       # 用满、还没到重置时刻：放慢到每�
 STALE_AFTER = 1800             # 读数超过 30 分钟（用满时 1 小时）标“可能过期”
 CARDS_INTERVAL = 6 * 3600      # 重置卡每 6 小时问一次（成功、失败都是）
 SUBSCRIPTION_RETRY = 30 * 60   # 订阅到期日查不到时 30 分钟后再问
+TOKEN_REFRESH_SKEW = 120       # access_token 剩不到 2 分钟时先刷新
 
 WEEK_MINUTES = 7 * 24 * 60
 LIVE_CACHE = "codex_quota_cache.json"
 CARDS_CACHE = "codex_reset_cards_cache.json"
 SUBSCRIPTION_CACHE = "codex_subscription_cache.json"
+AUTH_LOCK_FILE = "codex-auth.lock"
+_REAUTH_MARKERS = ("refresh_token_reused", "invalid_grant", "token_invalidated", "unauthorized")
 _RESERVE_NAMES = frozenset({"gpt-reserve"})
 _RESERVE_IDS = frozenset({"base_model_inference"})
 _AUTH_CLAIM = "https://api.openai.com/auth"
@@ -46,7 +55,14 @@ class _HTTPFailure(Exception):
 
 # ---------------------------------------------------------------- 本机文件
 
-def _codex_file(name):
+def _codex_file(name, env=None):
+    override = None
+    if isinstance(env, dict):
+        override = env.get("CODEX_HOME")
+    if not isinstance(override, str) or not override.strip():
+        override = os.environ.get("CODEX_HOME")
+    if isinstance(override, str) and override.strip():
+        return os.path.join(os.path.expanduser(override.strip()), name)
     return os.path.join(paths.home(), ".codex", name)
 
 
@@ -72,12 +88,139 @@ def _save(path, data, chmod=False):
         pass
 
 
-def uses_third_party_provider():
+def _cache_name(base, suffix=""):
+    if not suffix:
+        return base
+    stem, ext = os.path.splitext(base)
+    return f"{stem}{suffix}{ext}"
+
+
+def _vault_dir(ctx):
+    override = ctx.env.get("TOKEI_CODEX_SWITCH_DIR")
+    if isinstance(override, str) and override.strip():
+        return os.path.expanduser(override.strip())
+    return os.path.join(paths.user_dir(), "codex-auth-slices")
+
+
+@contextlib.contextmanager
+def _auth_lock(env=None):
+    """与 Swift 侧 CodexAuthSwitcher 共用 ~/.tokei/codex-auth.lock，防止刷新令牌与切号踩踏。"""
+    tokei_home = None
+    if isinstance(env, dict):
+        override = env.get("TOKEI_HOME")
+        if isinstance(override, str) and override.strip():
+            tokei_home = os.path.expanduser(override.strip())
+    if tokei_home:
+        lock_path = os.path.join(tokei_home, AUTH_LOCK_FILE)
+    else:
+        lock_path = common.state_path(AUTH_LOCK_FILE)
+    lock_dir = os.path.dirname(lock_path)
+    os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def _token_exp(token):
+    exp = jwt_claims(token).get("exp")
+    if isinstance(exp, (int, float)) and not isinstance(exp, bool):
+        return float(exp)
+    return None
+
+
+def _oauth_post_refresh(ctx, refresh_token):
+    body = urlencode({
+        "grant_type": "refresh_token",
+        "client_id": OAUTH_CLIENT_ID,
+        "refresh_token": refresh_token,
+    }).encode("utf-8")
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Accept": "application/json",
+        "User-Agent": "Tokei",
+    }
+    response = ctx.request(
+        TOKEN_REFRESH_URL,
+        method="POST",
+        headers=headers,
+        body=body,
+        timeout=REFRESH_TIMEOUT,
+        max_bytes=MAX_BYTES,
+    )
+    raw_body = response.body or b""
+    if len(raw_body) > MAX_BYTES:
+        raise ValueError("refresh response is too large")
+    if not 200 <= response.status < 300:
+        text_low = raw_body.decode("utf-8", errors="ignore").lower()
+        if response.status in (401, 403) or (
+            response.status == 400 and any(marker in text_low for marker in _REAUTH_MARKERS)
+        ):
+            raise _HTTPFailure(401)
+        raise _HTTPFailure(response.status)
+    payload = json.loads(raw_body)
+    if not isinstance(payload, dict) or not isinstance(payload.get("access_token"), str) or not payload["access_token"]:
+        raise ValueError("invalid refresh response")
+    return payload
+
+
+def _refresh_vault_slice(ctx, slice_auth_path, expected_account_id, now, force=False):
+    """在独占文件锁下刷新未登录切片的 OAuth 令牌，并保留原 auth.json 全部字段原子回写。
+
+    返回 (auth_dict, cred_dict)；若发现该账号已切回活跃登录，则直接读取活跃 auth.json 放弃刷新。
+    """
+    expected = str(expected_account_id or "").lower()
+    with _auth_lock(ctx.env):
+        live_auth = common.load_json(_codex_file("auth.json", ctx.env), {})
+        live_cred = credentials(live_auth)
+        if live_cred.get("account_id") and live_cred["account_id"].lower() == expected:
+            return live_auth, live_cred
+
+        auth = common.load_json(slice_auth_path, {})
+        if not isinstance(auth, dict):
+            raise _HTTPFailure(401)
+        cred = credentials(auth)
+        if not cred.get("token"):
+            raise _HTTPFailure(401)
+        exp = _token_exp(cred["token"])
+        if not force and exp is not None and exp > now + TOKEN_REFRESH_SKEW:
+            return auth, cred
+
+        tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
+        refresh_token = tokens.get("refresh_token") or auth.get("refresh_token")
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
+            raise _HTTPFailure(401)
+
+        refreshed = _oauth_post_refresh(ctx, refresh_token.strip())
+        updated_auth = dict(auth)
+        updated_tokens = dict(tokens) if tokens else {}
+        updated_tokens["access_token"] = refreshed["access_token"]
+        if isinstance(refreshed.get("id_token"), str) and refreshed["id_token"]:
+            updated_tokens["id_token"] = refreshed["id_token"]
+        if isinstance(refreshed.get("refresh_token"), str) and refreshed["refresh_token"]:
+            updated_tokens["refresh_token"] = refreshed["refresh_token"]
+        updated_auth["tokens"] = updated_tokens
+        updated_auth["last_refresh"] = datetime.fromtimestamp(now, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+        common.write_json(slice_auth_path, updated_auth)
+        try:
+            os.chmod(slice_auth_path, 0o600)
+        except OSError:
+            pass
+        return updated_auth, credentials(updated_auth)
+
+
+def uses_third_party_provider(env=None):
     """config.toml 顶层 model_provider 明确指向 openai 以外的服务（如 cc Switch 中转）时为真。
 
     只有 [model_providers.x] 段、没把 model_provider 指过去的，仍在用官方额度。"""
     try:
-        with open(_codex_file("config.toml"), "rb") as handle:
+        with open(_codex_file("config.toml", env), "rb") as handle:
             text = handle.read(64 * 1024).decode("utf-8", errors="ignore")
     except OSError:
         return False
@@ -133,8 +276,9 @@ def credentials(auth):
         claim = claims.get(_AUTH_CLAIM)
         if not account_id and isinstance(claim, dict):
             account_id = claim.get("chatgpt_account_id")
-    who = account_id or access.get("sub") or identity_token.get("sub") or token
-    return {"token": token, "account_id": str(account_id) if account_id else None,
+    acct_str = str(account_id).lower() if account_id else None
+    who = acct_str or access.get("sub") or identity_token.get("sub") or token
+    return {"token": token, "account_id": acct_str,
             "account": hashlib.sha256(str(who).encode("utf-8")).hexdigest(),
             "auth": hashlib.sha256(token.encode("utf-8")).hexdigest()}
 
@@ -317,9 +461,9 @@ def _cached_live(path, max_age, now, account, auth=None, keep_open_window=False)
     return limits, cached.get("plan"), fetched_at
 
 
-def fetch_live(ctx, cred, now):
+def fetch_live(ctx, cred, now, cache_suffix=""):
     """实时额度 → (读数, 套餐, 抓取时刻) 或 None。5 分钟缓存；失败后 5 分钟退避，期间用缓存兜底。"""
-    path = common.state_path(LIVE_CACHE)
+    path = common.state_path(_cache_name(LIVE_CACHE, cache_suffix))
     account, auth = cred["account"], cred["auth"]
     cached = _cached_live(path, LIVE_TTL, now, account, auth)
     if cached:
@@ -360,13 +504,22 @@ def fetch_live(ctx, cred, now):
         return _cached_live(path, LIVE_TTL, now, account, keep_open_window=True)
 
 
-def login_expired(cred):
+def login_expired(cred, cache_suffix=""):
     """上次问实时额度被拒（401/403），且令牌还是那一份。"""
     if not cred.get("account") or not cred.get("auth"):
         return False
-    state = _load_dict(common.state_path(LIVE_CACHE))
+    state = _load_dict(common.state_path(_cache_name(LIVE_CACHE, cache_suffix)))
     return (state.get("auth_expired") is True and state.get("account_key") == cred["account"]
             and state.get("auth_key") == cred["auth"])
+
+
+def _mark_auth_expired(cred, now, cache_suffix=""):
+    path = common.state_path(_cache_name(LIVE_CACHE, cache_suffix))
+    state = _load_dict(path)
+    if state.get("account_key") != cred["account"]:
+        state = {}
+    state.update({"last_failure_at": now, "account_key": cred["account"], "auth_key": cred["auth"], "auth_expired": True})
+    _save(path, state, chmod=True)
 
 
 # ---------------------------------------------------------------- 重置卡
@@ -400,11 +553,11 @@ def cards_from_payload(payload, now):
     return {"count": len(expires), "expires": expires, "updated": int(now)}
 
 
-def fetch_reset_cards(ctx, cred, now):
+def fetch_reset_cards(ctx, cred, now, cache_suffix=""):
     """重置卡（OpenAI 账号级，不随当前 provider 变）。每 6 小时问一次，最早到期的卡过期后一分钟也问一次。"""
     if not cred.get("token") or not cred.get("account") or not cred.get("auth"):
         return {}
-    path = common.state_path(CARDS_CACHE)
+    path = common.state_path(_cache_name(CARDS_CACHE, cache_suffix))
     account, auth = cred["account"], cred["auth"]
     state = common.load_json(path, {})
     if not isinstance(state, dict) or state.get("account_key") != account:
@@ -471,7 +624,7 @@ def subscription_from_payload(payload, account_id=None):
     return common.iso_epoch(expires) if isinstance(expires, str) else None
 
 
-def lookup_subscription(ctx, auth, local_only):
+def lookup_subscription(ctx, auth, local_only, cache_suffix=""):
     """向 ChatGPT 账户接口问订阅真实到期日（令牌里的日期缺失或已过时才调用）。
 
     查到的日期没过期就一直用缓存；查不到或仍是过去的日期，30 分钟内不再问。"""
@@ -481,7 +634,7 @@ def lookup_subscription(ctx, auth, local_only):
     if not cred.get("token") or not cred.get("account"):
         return None
     now = ctx.now()
-    path = common.state_path(SUBSCRIPTION_CACHE)
+    path = common.state_path(_cache_name(SUBSCRIPTION_CACHE, cache_suffix))
     state = common.load_json(path, {})
     if not isinstance(state, dict) or state.get("account_key") != cred["account"]:
         state = {}
@@ -510,11 +663,8 @@ def lookup_subscription(ctx, auth, local_only):
     return int(result) if isinstance(result, (int, float)) else None
 
 
-def account_info(ctx, third_party, local_only):
-    """登录令牌里的邮箱和订阅到期日（账号页用）；第三方 provider 或读不到时 None。"""
-    if third_party:
-        return None
-    auth = common.load_json(_codex_file("auth.json"), {})
+def account_info_from_auth(ctx, auth, local_only, cache_suffix="", include_account_id=False):
+    """从给定的 auth.json 对象提取邮箱、订阅到期日（以及可选的小写 account_id）。"""
     if not isinstance(auth, dict):
         return None
     tokens = auth.get("tokens") if isinstance(auth.get("tokens"), dict) else {}
@@ -527,12 +677,138 @@ def account_info(ctx, third_party, local_only):
     until = common.iso_epoch(until) if isinstance(until, str) else None
     # 令牌里的到期日是登录那一刻的快照，续费后不变：缺失或已过时问一次账户接口
     if until is None or until <= ctx.now():
-        looked_up = lookup_subscription(ctx, auth, local_only)
+        looked_up = lookup_subscription(ctx, auth, local_only, cache_suffix=cache_suffix)
         if looked_up:
             until = looked_up
     info = {"email": email if isinstance(email, str) and "@" in email else None,
             "subscription_until": until}
-    return info if info["email"] or info["subscription_until"] else None
+    if include_account_id:
+        cred = credentials(auth)
+        if cred.get("account_id"):
+            info["account_id"] = cred["account_id"].lower()
+    return info if info["email"] or info["subscription_until"] or info.get("account_id") else None
+
+
+def account_info(ctx, third_party, local_only):
+    """登录令牌里的邮箱和订阅到期日（账号页用）；第三方 provider 或读不到时 None。"""
+    if third_party:
+        return None
+    auth = common.load_json(_codex_file("auth.json", ctx.env), {})
+    return account_info_from_auth(ctx, auth, local_only, include_account_id=False)
+
+
+def fetch_vault_accounts(ctx, active_account_id, now, live_enabled):
+    """读取切片仓里非当前登录账号的实时额度、套餐、订阅到期日和重置卡（输出零令牌）。"""
+    vault = _vault_dir(ctx)
+    if not os.path.isdir(vault):
+        return []
+    active_norm = str(active_account_id or "").strip().lower()
+    rows = []
+    try:
+        entries = sorted(os.listdir(vault))
+    except OSError:
+        return []
+
+    for name in entries:
+        if name.startswith("."):
+            continue
+        slice_auth_path = os.path.join(vault, name, "auth.json")
+        if not os.path.isfile(slice_auth_path):
+            continue
+        auth = common.load_json(slice_auth_path, {})
+        cred = credentials(auth)
+        raw_account_id = cred.get("account_id")
+        if not cred.get("token") or not raw_account_id:
+            continue
+        acct_norm = raw_account_id.lower()
+        if acct_norm == active_norm:
+            continue
+
+        suffix = f"_{cred['account'][:12]}"
+        expired = (not ctx.local_only and live_enabled and login_expired(cred, cache_suffix=suffix))
+        live = None
+
+        if not ctx.local_only and live_enabled:
+            exp = _token_exp(cred["token"])
+            if exp is not None and exp <= now + TOKEN_REFRESH_SKEW and not expired:
+                try:
+                    auth, cred = _refresh_vault_slice(ctx, slice_auth_path, acct_norm, now)
+                    suffix = f"_{cred['account'][:12]}"
+                    expired = False
+                except _HTTPFailure as error:
+                    if error.status in (401, 403):
+                        _mark_auth_expired(cred, now, cache_suffix=suffix)
+                        expired = True
+                except Exception:
+                    pass
+
+            if not expired:
+                live = fetch_live(ctx, cred, now, cache_suffix=suffix)
+                if login_expired(cred, cache_suffix=suffix):
+                    try:
+                        auth, cred = _refresh_vault_slice(ctx, slice_auth_path, acct_norm, now, force=True)
+                        suffix = f"_{cred['account'][:12]}"
+                        live = fetch_live(ctx, cred, now, cache_suffix=suffix)
+                        expired = login_expired(cred, cache_suffix=suffix)
+                    except _HTTPFailure as error:
+                        if error.status in (401, 403):
+                            _mark_auth_expired(cred, now, cache_suffix=suffix)
+                            expired = True
+                    except Exception:
+                        pass
+        else:
+            live = _cached_live(
+                common.state_path(_cache_name(LIVE_CACHE, suffix)),
+                STALE_AFTER,
+                now,
+                cred["account"],
+                keep_open_window=True,
+            )
+
+        limits = plan = updated = None
+        if live:
+            limits, plan, fetched_at = live
+            updated = int(fetched_at)
+        else:
+            fallback = _cached_live(
+                common.state_path(_cache_name(LIVE_CACHE, suffix)),
+                EXHAUSTED_RECHECK,
+                now,
+                cred["account"],
+                keep_open_window=True,
+            )
+            if fallback:
+                limits, plan, fetched_at = fallback
+                updated = int(fetched_at)
+
+        shown = windows(limits, int(now), consumed=None, updated=updated)
+        claims = jwt_claims((auth.get("tokens") or {}).get("access_token") or "")
+        auth_claim = claims.get(_AUTH_CLAIM) if isinstance(claims.get(_AUTH_CLAIM), dict) else {}
+        if not plan:
+            plan = auth_claim.get("chatgpt_plan_type")
+        info = account_info_from_auth(ctx, auth, ctx.local_only or not live_enabled or expired, cache_suffix=suffix) or {}
+        cards = {}
+        if not ctx.local_only and live_enabled and not expired:
+            try:
+                cards = fetch_reset_cards(ctx, cred, int(now), cache_suffix=suffix) or {}
+            except Exception:
+                cards = {}
+        rows.append({
+            "account_id": acct_norm,
+            "email": info.get("email"),
+            "plan": plan,
+            "p5": shown["p5"],
+            "pw": shown["pw"],
+            "r5": shown["r5"],
+            "rw": shown["rw"],
+            "p5_stale": shown["p5_stale"],
+            "pw_stale": shown["pw_stale"],
+            "q_updated": updated,
+            "subscription_until": info.get("subscription_until"),
+            "reset_cards": cards if cards.get("count", 0) > 0 else None,
+            "auth_expired": bool(expired),
+        })
+    return rows
 
 
 # ---------------------------------------------------------------- 组装
@@ -554,9 +830,9 @@ def _log_inputs(ctx):
 def fetch(ctx):
     now = ctx.now()
     slot, main_days, reserve_days = _log_inputs(ctx)
-    third_party = uses_third_party_provider()
+    third_party = uses_third_party_provider(ctx.env)
     live_enabled = ctx.env.get("TOKEI_CODEX_LIVE_QUOTA") != "0"
-    cred = credentials(common.load_json(_codex_file("auth.json"), {}))
+    cred = credentials(common.load_json(_codex_file("auth.json", ctx.env), {}))
 
     # 日志里的读数：优先主额度那条；没有时用最新的任意一条（Reserve 的除外）
     limits_ts, limits = slot("codex")
@@ -614,6 +890,7 @@ def fetch(ctx):
         except Exception as error:
             errors["codex_reset_cards"] = f"{type(error).__name__}: {error}"
 
+    vault_accounts = fetch_vault_accounts(ctx, cred.get("account_id"), now, live_enabled) if not third_party else []
     value = {
         "reserve_quota": reserve_quota,
         "p5": shown["p5"], "pw": shown["pw"], "r5": shown["r5"], "rw": shown["rw"],
@@ -624,6 +901,8 @@ def fetch(ctx):
         "reset_cards": cards if cards.get("count", 0) > 0 else None,
         "identity": identity if limits is not None else None,
     }
+    if vault_accounts:
+        value["vault_accounts"] = vault_accounts
     if expired:
         value["auth_expired"] = True
     if errors:
