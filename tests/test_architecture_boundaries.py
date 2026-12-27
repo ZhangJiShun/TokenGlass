@@ -33,6 +33,7 @@ PURE_MODEL_AND_LOGIC_FILES = (
     "ClaudeDesktopSwitcher.swift",
     "CodexAuthSwitcher.swift",
     "CodexDesktopStateBridge.swift",
+    "CodexResumeAutomation.swift",
     "CodexWakeCore.swift",
     "WakeCore.swift",
     "DashboardAggregator.swift",
@@ -45,6 +46,7 @@ PURE_MODEL_AND_LOGIC_FILES = (
     "QuotaPace.swift",
     "QuotaPolicy.swift",
     "RefreshPolicy.swift",
+    "RepoStarPolicy.swift",
     "SubprocessRunner.swift",
     "SubscriptionQuotaState.swift",
     "TabBarRevealLogic.swift",
@@ -461,6 +463,31 @@ class ArchitectureBoundaryTests(unittest.TestCase):
             "禁止用未限制横向宽度的 Color.clear 做控件列空态占位（会在 HStack 中吞掉弹性宽度导致错位）；"
             "请改用同字号 Text(...).hidden() 或显式 Color.clear.frame(width: ..., height: ...)：\n"
             + "\n".join(sorted(set(offenders))),
+        )
+
+    def test_screen_parameter_observers_guard_against_edr_notification_storms(self):
+        # macOS XDR 在 EDR headroom 渐变时每一帧（最高 120Hz）都会发 didChangeScreenParametersNotification，
+        # 屏幕几何其实没变。除规范封装入口和 3 个无副作用轻量内存快照文件外，禁止直接监听该通知。
+        allowed = {
+            "FullscreenCoverWindow.swift",
+            "MainDisplay.swift",
+            "MonitorKeyControl.swift",
+            "StatusHoverCard.swift",
+        }
+        offenders: list[str] = []
+        for path in _all_swift_files():
+            if path.name in allowed:
+                continue
+            cleaned = _strip_comments(path.read_text(encoding="utf-8"))
+            if "didChangeScreenParametersNotification" in cleaned:
+                offenders.append(path.name)
+        self.assertEqual(
+            offenders,
+            [],
+            "禁止直接监听 NSApplication.didChangeScreenParametersNotification（XDR EDR 渐变会高频误触发）；"
+            "请改用 FullscreenCoverWindow.observeScreenGeometryChanges 或 "
+            "FullscreenCoverWindow.observeScreenWorkspaceChanges：\n"
+            + "\n".join(offenders),
         )
 
 

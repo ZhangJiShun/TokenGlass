@@ -532,6 +532,17 @@ enum Shot {
             Updater.shared.usePreview(tag: CommandLine.arguments[idx + 1],
                                       skipped: CommandLine.arguments.contains("--update-skipped"))
         }
+        // --star-count <整数|off> [--star-nudge]：渲染 GitHub Star 胶囊与总览引导卡，不联网不改偏好。
+        let starArgIndex = CommandLine.arguments.firstIndex(of: "--star-count")
+        let hasStarNudge = CommandLine.arguments.contains("--star-nudge")
+        if starArgIndex != nil || hasStarNudge {
+            var previewCount: Int? = 128
+            if let idx = starArgIndex, CommandLine.arguments.count > idx + 1 {
+                let raw = CommandLine.arguments[idx + 1].lowercased()
+                previewCount = (raw == "off" || raw == "none") ? nil : Int(raw)
+            }
+            GitHubStarStore.shared.usePreview(starCount: previewCount, showNudge: hasStarNudge)
+        }
         OffscreenRender.suppressTips = true
         defer { OffscreenRender.suppressTips = false }
         MainActor.assumeIsolated {

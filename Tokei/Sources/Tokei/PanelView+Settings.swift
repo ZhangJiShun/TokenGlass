@@ -32,6 +32,7 @@ extension PanelRoot {
         .onChange(of: codexSubscriptionLookupEnabled) { _ in store.refresh() }
         .onChange(of: codexLiveQuotaEnabled) { _ in store.refresh() }
         .onChange(of: autoPricingEnabled) { _ in store.refresh() }
+        .onChange(of: githubStarsEnabled) { enabled in GitHubStarStore.shared.setEnabled(enabled) }
         .onChange(of: aihotNewsEnabled) { enabled in
             // 关掉资讯：底栏那一格消失，进行中的请求取消；正停在资讯页就回总览。
             guard !enabled else { return }
@@ -67,6 +68,7 @@ extension PanelRoot {
         .onAppear {
             guard !RenderMode.offscreen else { return }
             loginItem.refresh()
+            GitHubStarStore.shared.refreshIfNeeded()
             loadProviderSettings()
             if let cfg = SyncManager.loadConfig() {
                 if let persistedID = Self.validSyncDeviceID(cfg.device_id) {
@@ -948,20 +950,13 @@ extension PanelRoot {
                     .lineLimit(1)
             }
             Spacer()
-            Button {
-                NSWorkspace.shared.open(URL(string: "https://github.com/\(Updater.updateRepo)")!)
-            } label: {
-                HStack(spacing: 5) {
-                    GitHubIcon(size: 12)
-                    Text("GitHub")
-                        .font(.system(size: Theme.fontSize(10.5), weight: .medium))
-                }
-                .foregroundStyle(Theme.tSecondary)
-                .padding(.horizontal, 9)
-                .frame(height: 24)
-                .background(Capsule().fill(Theme.controlFill))
+            GitHubStarCapsuleButton(
+                starCount: starStore.starCount,
+                starsEnabled: starStore.previewOverrideEnabled() ?? githubStarsEnabled,
+                lastUpdatedAt: starStore.lastUpdatedAt
+            ) {
+                GitHubStarStore.shared.openRepository(fromNudge: false)
             }
-            .buttonStyle(.plain)
         }
         .padding(.bottom, 2)
     }
@@ -1822,6 +1817,8 @@ extension PanelRoot {
                 settingsRowCaption(L("默认开启，可随时关闭。今天用到价格表里没有的模型时，从 OpenRouter 和 OpenAI 官网的公开价目核对价格，不发送用量或凭据；关闭后只用内置价格表。"))
                 settingsToggleRow(L("资讯（AIHOT 热点与日报）"), isOn: $aihotNewsEnabled)
                 settingsRowCaption(L("默认开启，可随时关闭。底栏「资讯」页从 aihot.news 读公开的热点榜和日报，只在打开这一页时联网，不带任何登录信息或用量；关闭后底栏不再显示「资讯」。"))
+                settingsToggleRow(L("GitHub 仓库 Star 数"), isOn: $githubStarsEnabled)
+                settingsRowCaption(L("默认开启，可随时关闭。从 api.github.com 读取公开仓库的 Star 数显示在设置页顶部，不发送任何用量或个人信息；关闭后仅保留跳转按钮。"))
                 settingsValueRow(L("检查更新")) {
                     Text(L("每小时"))
                         .ink(10.5, Theme.tSecondary)
@@ -1916,29 +1913,3 @@ extension PanelRoot {
     }
 }
 
-struct GitHubIcon: View {
-    var size: CGFloat = 16
-    private static let icon: NSImage? = {
-        guard let url = Bundle.main.url(forResource: "github-mark", withExtension: "png"),
-              let img = NSImage(contentsOf: url) else { return nil }
-        img.isTemplate = true
-        return img
-    }()
-    var body: some View {
-        if let img = Self.icon {
-            Image(nsImage: img)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: size, height: size)
-        } else {
-            Image(systemName: "link")
-                .font(.system(size: size * 0.7, weight: .bold))
-        }
-    }
-}
-
-/// 上下按内容边界裁、左右多放出 `bleed` 的裁切形状（设置卡片用，见 settingsCardContainer）。
-struct VerticalOnlyClip: Shape {
-    var bleed: CGFloat
-    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: -bleed, dy: 0)) }
-}

@@ -41,9 +41,9 @@ final class WipeScreen: ObservableObject {
                                      mouseAt: NSEvent.mouseLocation)
         hintScreenID = FullscreenCoverWindow.screenID(FullscreenCoverWindow.screenUnderMouse())
         rebuildWindows()
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.rebuildWindows() }
+        screenObserver = FullscreenCoverWindow.observeScreenGeometryChanges { [weak self] in
+            self?.rebuildWindows()
+        }
         installMouseMonitors()
         if AXIsProcessTrusted() { installKeyboardTap() }
         // 擦屏期间别让显示器空闲睡眠（睡了再叫醒可能要输密码）。
@@ -72,6 +72,7 @@ final class WipeScreen: ObservableObject {
         if let activity { ProcessInfo.processInfo.endActivity(activity) }
         activity = nil
         FullscreenCoverWindow.closeAll(&windows)
+        hintScreenID = nil
         guardRules = nil
         active = false
     }

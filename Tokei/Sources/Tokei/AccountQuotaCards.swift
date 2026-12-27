@@ -15,10 +15,14 @@ struct CodexAccountCard: View {
 
     @State private var picked: Int? = ProcessInfo.processInfo.environment["TOKEI_CODEX_ACCOUNT_SEGMENT"].flatMap { Int($0) }
     @AppStorage("accountsCodexWakeExpanded") private var wakeExpanded = AccountsShot.expand
+    @AppStorage(AppPreferences.accountsCodexResumeExpanded.name) private var resumeExpanded = AccountsShot.expand
     @AppStorage(AppPreferences.accountsCodexSwitchExpanded.name) private var switchExpanded = AccountsShot.expand
     @AppStorage(AppPreferences.accountsCodexManageExpanded.name) private var manageExpanded = AccountsShot.expand
+    @ObservedObject private var resumeStore = CodexResumeStore.shared
     @State private var syncCollapsedWhileBusy = false
     @State private var reloginRequestToken = 0
+    @State private var quickResumeRequest: CodexResumeQuickRequest?
+    @State private var quickResumeToken = 0
 
     /// 有任何可显示的东西才出这张卡（没装 Codex 的人不用看到一张空卡）。
     static func hasContent(_ c: CodexReport) -> Bool { AccountVisibility.codex(c) }
@@ -91,11 +95,23 @@ struct CodexAccountCard: View {
                 withAnimation(Motion.disclose(opening: true)) { wakeExpanded = true }
             }
         }
+        if let resetTime = depletedFiveHourReset(percent: codex.fiveHourPercent, stale: codex.fiveHourIsStale, reset: codex.fiveHourResetTime),
+           resumeStore.tasks.isEmpty {
+            CodexDepletedResumeBanner(resetTime: resetTime) {
+                requestQuickResume(presetId: "single", time: resetTime)
+            }
+        }
         AccountSubscriptionSlot(base: SubscriptionCatalog.codexEntry(codex), now: now)
         UpdatedLine(updated: codex.quotaUpdatedAt)
         CardDivider()
         VStack(alignment: .leading, spacing: 4) {
             CodexWakeSection(email: codex.accountLabel?.accountEmail, expanded: $wakeExpanded)
+            CodexResumeSection(
+                presets: singleResumePresets,
+                preferredPresetId: singleResumePresets.first?.id,
+                expanded: $resumeExpanded,
+                quickRequest: $quickResumeRequest
+            )
             VStack(alignment: .leading, spacing: 0) {
                 AccountDisclosureRow(icon: "arrow.triangle.2.circlepath", iconColor: .indigo, title: L("多账号切号"),
                                      expanded: Binding(get: { syncOpen }, set: { v in
@@ -145,6 +161,12 @@ struct CodexAccountCard: View {
                     }
                 }
             }
+            if let resetTime = depletedFiveHourReset(percent: a.fiveHourPercent, stale: a.fiveHourIsStale, reset: a.fiveHourResetTime),
+               resumeStore.tasks.isEmpty {
+                CodexDepletedResumeBanner(resetTime: resetTime) {
+                    requestQuickResume(presetId: "acct-\(a.accountBadge)", time: resetTime)
+                }
+            }
             AccountSubscriptionSlot(base: SubscriptionCatalog.codexAccountEntry(a), now: now)
             UpdatedLine(updated: a.quotaUpdatedAt)
         }
@@ -167,6 +189,12 @@ struct CodexAccountCard: View {
                 email: liveAccount?.accountEmail ?? codex.accountLabel?.accountEmail,
                 accounts: accounts,
                 expanded: $wakeExpanded
+            )
+            CodexResumeSection(
+                presets: multiResumePresets(accounts),
+                preferredPresetId: "acct-\(pickedAccount.accountBadge)",
+                expanded: $resumeExpanded,
+                quickRequest: $quickResumeRequest
             )
             VStack(alignment: .leading, spacing: 0) {
                 AccountDisclosureRow(icon: "arrow.triangle.2.circlepath", iconColor: .indigo, title: L("换号与同步"),
@@ -212,6 +240,37 @@ struct CodexAccountCard: View {
                     .padding(.top, 4).padding(.bottom, 4)
                 }
             }
+        }
+    }
+
+    private var singleResumePresets: [CodexResumePreset] {
+        guard let reset = codex.fiveHourResetTime,
+              let time = CodexResumeAutomation.recommendedTime(resetEpoch: reset, now: now) else {
+            return []
+        }
+        return [CodexResumePreset(id: "single", badgeNumber: nil, time: time)]
+    }
+
+    private func multiResumePresets(_ accounts: [CodexAccountReport]) -> [CodexResumePreset] {
+        accounts.sorted { $0.accountBadge < $1.accountBadge }.compactMap { acct in
+            guard let reset = acct.fiveHourResetTime,
+                  let time = CodexResumeAutomation.recommendedTime(resetEpoch: reset, now: now) else {
+                return nil
+            }
+            return CodexResumePreset(id: "acct-\(acct.accountBadge)", badgeNumber: acct.accountBadge, time: time)
+        }
+    }
+
+    private func depletedFiveHourReset(percent: Double?, stale: Bool?, reset: Int?) -> CodexResumeTime? {
+        guard stale != true, let percent, percent >= 99.5, let reset else { return nil }
+        return CodexResumeAutomation.recommendedTime(resetEpoch: reset, now: now)
+    }
+
+    private func requestQuickResume(presetId: String, time: CodexResumeTime) {
+        quickResumeToken &+= 1
+        withAnimation(Motion.disclose(opening: true)) {
+            resumeExpanded = true
+            quickResumeRequest = CodexResumeQuickRequest(token: quickResumeToken, presetId: presetId, time: time)
         }
     }
 

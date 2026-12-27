@@ -47,6 +47,9 @@ public enum AppPreferences {
     public static let codexHideSignedOut = PrefKey("codexHideSignedOut", default: false)
     public static let accountsCodexSwitchExpanded = PrefKey("accountsCodexSwitchExpanded", default: false)
     public static let accountsCodexManageExpanded = PrefKey("accountsCodexManageExpanded", default: false)
+    public static let accountsCodexResumeExpanded = PrefKey("accountsCodexResumeExpanded", default: false)
+    /// 账号页隐藏的工具卡（逗号分隔的工具 id，见 `AccountCardOrdering.decodeHidden`）；空 = 全部显示。
+    public static let accountCardsHidden = PrefKey("accountCardsHidden", default: "")
     public static let brightnessControlEnabled = PrefKey("brightnessControlEnabled", default: true)
 
     // Sync
@@ -71,6 +74,8 @@ public enum AppPreferences {
     public static let grokBotQuotaEnabled = PrefKey("grokBotQuotaEnabled", default: false)
     public static let qwenWorkQuotaEnabled = PrefKey("qwenWorkQuotaEnabled", default: false)
     public static let doubaoWorkQuotaEnabled = PrefKey("doubaoWorkQuotaEnabled", default: false)
+    /// 设置页右上角显示公开 GitHub 仓库的 Star 数（公开只读，不发个人或用量数据）。
+    public static let githubStarsEnabled = PrefKey("githubStarsEnabled", default: true)
 
     // Quota alerts
     public static let quotaAlertsEnabled = PrefKey("quotaAlertsEnabled", default: false)
@@ -93,6 +98,16 @@ public enum AppPreferences {
     public static let autoWakeClaudePath = PrefKey("autoWakeClaudePath", default: "")
     public static let claudeBackgroundQuotaRefresh = PrefKey("claudeBackgroundQuotaRefresh", default: true)
     public static let codexAutoWakeEnabled = PrefKey("codexAutoWakeEnabled", default: true)
+
+    // GitHub stars cache & prompt
+    public static let githubStarsCount = PrefKey("githubStarsCount", default: -1)
+    public static let githubStarsETag = PrefKey("githubStarsETag", default: "")
+    public static let githubStarsUpdatedAt = PrefKey("githubStarsUpdatedAt", default: 0.0)
+    public static let starPromptFirstSeenAt = PrefKey("starPromptFirstSeenAt", default: 0.0)
+    public static let starPromptOpenCount = PrefKey("starPromptOpenCount", default: 0)
+    public static let starPromptCompleted = PrefKey("starPromptCompleted", default: false)
+    public static let starPromptSnoozeCount = PrefKey("starPromptSnoozeCount", default: 0)
+    public static let starPromptSnoozedUntil = PrefKey("starPromptSnoozedUntil", default: 0.0)
 
     public static func autoWakeAccountEnabledKey(_ slot: Int) -> String {
         "autoWakeAccount\(slot)Enabled"

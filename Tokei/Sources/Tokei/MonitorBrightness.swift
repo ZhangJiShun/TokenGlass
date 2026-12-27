@@ -131,9 +131,8 @@ final class BrightnessModel: ObservableObject {
     private static let demo = ProcessInfo.processInfo.environment["TOKEI_BRIGHTNESS_DEMO"] == "1"
 
     private init() {
-        // 插拔显示器、改分辨率时重新探测。
-        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
-                                               object: nil, queue: .main) { [weak self] _ in self?.probe() }
+        // 插拔显示器、改分辨率时重新探测（忽略 XDR EDR 渐变产生的空通知风暴）。
+        FullscreenCoverWindow.observeScreenGeometryChanges { [weak self] in self?.probe() }
     }
 
     /// 探测外接显示器并读一次亮度。面板打开、插拔显示器时调用；很快，在后台线程做。

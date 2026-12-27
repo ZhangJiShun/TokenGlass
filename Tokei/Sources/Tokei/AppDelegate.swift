@@ -194,6 +194,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.refresh()
         store.sitReminder.updateRunning()
         Updater.shared.checkForUpdate()
+        GitHubStarStore.shared.recordLaunchIfNeeded()
+        GitHubStarStore.shared.refreshIfNeeded()
         autoFetchPricing()
         WakeOrchestrator.shared.start()
         // 用单次按需调度 + tolerance 替代 2 秒空转，空闲期不再每天唤醒 43,200 次；
@@ -250,6 +252,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.cancelIdleTrim()
                 self.store.restoreFromIdleTrim()
                 self.store.gate.setOpen(true)
+                GitHubStarStore.shared.recordPanelOpen()
             }
             self.store.popoverVisible = visible
             if !visible {
@@ -257,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.scheduleIdleTrim()
             }
             self.updatePanelBackdrop(visible: visible)
+            self.scheduleDynamicExpiry()
             self.scheduleNextRefreshTimer()
         }
         panelController = controller
@@ -460,6 +464,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateTimer = Timer.scheduledTimer(withTimeInterval: max(0.01, delay), repeats: false) { [weak self] _ in
             guard let self, self.refreshPauseReasons.isEmpty else { return }
             self.lastAutomaticUpdateCheck = Date()
+            GitHubStarStore.shared.refreshIfNeeded()
             Updater.shared.checkForUpdate()
             self.scheduleUpdateCheck()
         }
@@ -521,9 +526,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.isPanelShown, !self.store.panelPinned else { return }
             self.panelController.hide()
         }
-        let screens = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in
+        let screens = FullscreenCoverWindow.observeScreenWorkspaceChanges { [weak self] in
             guard let self, self.isPanelShown else { return }
             let pinned = self.store.panelPinned
             self.panelController.hide()
@@ -539,6 +542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func updateStatusTitle() {
+        if isPanelShown { updateAccountCardActivity() }
         guard let b = statusItem?.button else { return }
         // 动态显示：正在用某个 AI 工具时，换成它的图标环 + 剩余用量。
         if let dynamic = dynamicStatusResult() {
@@ -735,10 +739,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let previous = activityTracker.lastActive[event.tool]
         // 每个工具的活动都记下：打开面板时表盘要停在正在用的工具上，不受菜单栏「参与的工具」限制。
         activityTracker.note(event.tool, at: event.at)
+        if isPanelShown { updateAccountCardActivity() }
         guard refreshPauseReasons.isEmpty else { return }
         let settings = dynamicSettings
         let alertTools = quotaAlertTools
         scheduleNextRefreshTimer()
+        if isPanelShown { scheduleDynamicExpiry() }
         guard (settings.enabled && settings.tools.contains(event.tool)) || alertTools.contains(event.tool) else { return }
         // 刚开始用（或隔了很久又用）：顺手刷新一次，让环里的剩余量是新的。
         if previous == nil || event.at.timeIntervalSince(previous ?? event.at) > settings.hold {
@@ -770,6 +776,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let total = tool.usageIDs.reduce(0) { sum, id in sum + (lines.first { $0.id == id }?.tokens ?? 0) }
             activityTracker.observeTotal(tool, total: total, at: now)
         }
+        if isPanelShown {
+            updateAccountCardActivity(now: now)
+            scheduleDynamicExpiry()
+        }
+    }
+
+    private func updateAccountCardActivity(now: Date = Date()) {
+        let events = activityTracker.active(now: now, hold: dynamicSettings.hold,
+                                            enabled: Set(ActivityTool.all))
+        let tools = events.sorted { left, right in
+            if left.at != right.at { return left.at > right.at }
+            return left.tool.id < right.tool.id
+        }.map(\.tool.id)
+        if store.accountCardActiveTools != tools { store.accountCardActiveTools = tools }
     }
 
     private func dynamicStatusResult() -> MenuBarDynamic.Result? {
@@ -836,9 +856,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let now = Date()
         let settings = dynamicSettings
-        let activityChange = settings.enabled
-            ? activityTracker.nextChange(now: now, hold: settings.hold, enabled: settings.tools)
-            : nil
+        let activityChange: Date? = isPanelShown
+            ? activityTracker.nextChange(now: now, hold: settings.hold, enabled: Set(ActivityTool.all))
+            : (settings.enabled ? activityTracker.nextChange(now: now, hold: settings.hold, enabled: settings.tools) : nil)
         let resetChange = nextQuotaReset(after: now, now: now)
         guard let next = [activityChange, resetChange].compactMap({ $0 }).min() else {
             activityExpiryTimer?.invalidate()
@@ -959,6 +979,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ensurePanelController()
         store.refresh(prewarmQuotaDetail: true)
         store.dialAutoCandidates = activityTracker.dialCandidates(now: Date(), hold: dynamicSettings.hold)
+        updateAccountCardActivity()
         updatePanelLayout(for: button)
         panelController.show(size: panelLayout.contentSize, anchorButton: button)
         followAnchorWindow(of: button)

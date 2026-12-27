@@ -58,6 +58,10 @@ final class Store: ObservableObject {
     }
     /// 打开面板那一刻正在用的工具（统计 id，优先的在前）：表盘这次先停在它们身上，见 `ActivityDialChoice`。
     var dialAutoCandidates: [String] = []
+    /// 账号页在用工具，最近活动的在前；仅顺序变化时发布。
+    @Published var accountCardActiveTools: [String] = []
+    /// 从提醒「看账号」跳过来时临时显示的那张账号卡（即使在账号页里被隐藏）；离开账号页时清空。
+    @Published var accountCardRevealed: String?
     /// 面板固定住：点外面、鼠标移开都不收。只在本次运行内有效，重启后回到未固定。
     @Published var panelPinned = false
     /// 当前生效的面板皮肤（设置「皮肤」+ 今天星期几算出来）。写入时同步给 `Theme` 的配色。

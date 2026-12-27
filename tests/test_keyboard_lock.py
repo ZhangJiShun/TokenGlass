@@ -19,8 +19,10 @@ class KeyboardLockSettingsTests(unittest.TestCase):
 
     def test_screen_changes_are_observed_and_removed(self):
         source = (SRC / "KeyboardLock.swift").read_text()
-        self.assertIn("didChangeScreenParametersNotification", source)
+        self.assertIn("FullscreenCoverWindow.observeScreenGeometryChanges", source)
         self.assertIn("removeObserver", source)
+        code = "\n".join(line.split("//")[0] for line in source.splitlines())
+        self.assertNotIn("didChangeScreenParametersNotification", code)
 
     @skip_unless_macos_swift()
     def test_system_event_tap_consumes_events_and_keyboard_lock_decisions(self):

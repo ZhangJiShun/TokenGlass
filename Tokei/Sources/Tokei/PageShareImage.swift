@@ -30,10 +30,12 @@ enum PageShareImage {
     /// 中间不让系统提交画面，所以屏幕上看不到这一闪。
     @MainActor
     static func capture(host: NSView, store: Store, context: Context, completion: @escaping (NSImage?) -> Void) {
-        let restore = scrollKeeper(shownPageScroll(in: host) ?? pageScrollView(in: host))
+        let scroll = shownPageScroll(in: host) ?? pageScrollView(in: host)
+        let restore = scrollKeeper(scroll)
         setCapture(true, store: store)
         host.layoutSubtreeIfNeeded()
-        let body = snapshotBody(host: host)
+        let region = shownContentView(in: host, scroll: scroll).map { contentRegion(marker: $0) }
+        let body = snapshotBody(host: host, scrollView: scroll, region: region)
         setCapture(false, store: store)
         host.layoutSubtreeIfNeeded()
         restore()
@@ -207,8 +209,33 @@ enum PageShareImage {
         return scroll
     }
 
+    @MainActor
+    private static func shownContentView(in host: NSView, scroll: NSScrollView?) -> NSView? {
+        guard let content = shownContent,
+              let doc = scroll?.documentView,
+              content.window != nil,
+              content.isDescendant(of: doc),
+              content.isDescendant(of: host) else { return nil }
+        return content
+    }
+
+    /// 整页截图只截到页面真实内容的底边，不含悬浮底栏垫脚和工具行展开时的临时滚动缓冲。
+    @MainActor
+    private static func contentRegion(marker: NSView) -> (NSView) -> CGRect {
+        { doc in
+            guard marker.isDescendant(of: doc), marker.bounds.height > 0 else {
+                return CGRect(x: 0, y: 0, width: doc.bounds.width, height: doc.bounds.height)
+            }
+            let r = doc.convert(marker.bounds, from: marker)
+            let bottom = doc.isFlipped ? r.maxY : doc.bounds.height - r.minY
+            return CGRect(x: 0, y: 0, width: doc.bounds.width, height: max(0, bottom))
+        }
+    }
+
     /// 正在显示的那一页的滚动区，由 `PageScrollMarker` 更新。
     static weak var shownScroll: NSScrollView?
+    /// 正在显示的那一页的真实内容底边标记（不含底部滚动缓冲和悬浮底栏垫脚），由 `PageScrollMarker` 更新。
+    static weak var shownContent: NSView?
 
     /// 页面的滚动视图（SwiftUI 的 ScrollView 在 macOS 上是 NSScrollView）。只在没有 `shownScroll` 时兜底用。
     @MainActor
@@ -300,8 +327,9 @@ struct PageScrollMarker: NSViewRepresentable {
         }
 
         func report() {
-            guard active, window != nil, let scroll = enclosingScrollView, PageShareImage.shownScroll !== scroll else { return }
-            PageShareImage.shownScroll = scroll
+            guard active, window != nil, let scroll = enclosingScrollView else { return }
+            if PageShareImage.shownScroll !== scroll { PageShareImage.shownScroll = scroll }
+            if PageShareImage.shownContent !== self { PageShareImage.shownContent = self }
         }
     }
 }

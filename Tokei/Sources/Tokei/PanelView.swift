@@ -226,6 +226,7 @@ struct PanelRoot: View {
     @AppStorage(ResetSource.claude.enabledKey) var claudeResetAnnouncementsEnabled = true
     @AppStorage(ResetSource.grokBot.enabledKey) var grokBotResetAnnouncementsEnabled = true
     @AppStorage(AppPreferences.aihotNewsEnabled.name) var aihotNewsEnabled = true
+    @AppStorage(AppPreferences.githubStarsEnabled.name) var githubStarsEnabled = AppPreferences.githubStarsEnabled.defaultValue
     @AppStorage("codexSubscriptionLookupEnabled") var codexSubscriptionLookupEnabled = true
     @AppStorage("codexLiveQuotaEnabled") var codexLiveQuotaEnabled = true
     @AppStorage("autoPricingEnabled") var autoPricingEnabled = true
@@ -695,10 +696,10 @@ struct PanelRoot: View {
                     .fillWidth(.topLeading)
                     .padding(.horizontal, Theme.outerPad)
                     .padding(.vertical, 4)
+                    // 「复制页面图」认这一页的滚动区，并按这里（不含悬浮底栏垫脚）量真实内容底边。
+                    .background(PageScrollMarker())
                     .padding(.bottom, floatingTabBarInset)
                     .background { if usesFloatingTabBar { TabBarScrollProbe(model: tabFold) } }
-                    // 「复制页面图」认这一页的滚动区（常驻页藏在后面时也在窗口里，不能按视图树找第一个）。
-                    .background(PageScrollMarker())
                     // 滚动条跟随皮肤：无槽细滑块（接了鼠标也不出现白色的传统滚动条）。
                     .skinScroller()
                     .skinSceneAnchor(.scroll)
@@ -731,6 +732,8 @@ struct PanelRoot: View {
                 pageContent(for: m)
                     .padding(.horizontal, Theme.outerPad)
                     .padding(.vertical, 4)
+                    // 「复制页面图」认这一页的滚动区，并按这里（不含临时滚动缓冲与悬浮底栏垫脚）量真实内容底边。
+                    .background(PageScrollMarker())
                     // 皮肤背景跟着这个滚动区协调（远景视差、地面贴内容底部）。
                     .skinSceneAnchor(.scroll)
                     .environment(\.toolScrollMetrics, toolScrollMetrics)
@@ -738,8 +741,6 @@ struct PanelRoot: View {
                     // 悬浮标签栏盖在内容上：底部垫出它的高度，最后一行能滚到它上面。
                     .padding(.bottom, floatingTabBarInset)
                     .background { if usesFloatingTabBar { TabBarScrollProbe(model: tabFold) } }
-                    // 「复制页面图」认这一页的滚动区（常驻页藏在后面时也在窗口里，不能按视图树找第一个）。
-                    .background(PageScrollMarker())
                     .allowsHitTesting(!PerfVariant.noHit)
             }
             // 统计页「额度 | 用量」切到这一半：从顶部开始，不停在上次滚到的位置（两半各有滚动区，见 `pageScroll(for:)`）。
@@ -903,8 +904,9 @@ struct PanelRoot: View {
         resetScrollTarget = source.scrollID
     }
 
-    /// 提醒里点「看账号」：切到账号页，再滚到那张账号卡。
+    /// 提醒里点「看账号」：切到账号页，再滚到那张账号卡（在账号页里被隐藏的也临时显示出来）。
     func openAccountCard(_ tool: String) {
+        store.accountCardRevealed = tool
         if (incoming ?? mode) != .accounts { go(to: .accounts) }
         resetScrollTarget = SubscriptionCatalog.cardScrollID(tool: tool)
     }
@@ -1333,6 +1335,8 @@ struct PanelRoot: View {
             .glassCard(radius: Self.hubRadius)
             .clipShape(RoundedRectangle(cornerRadius: Self.hubRadius, style: .continuous))
             .staggerIn(1)
+            OverviewStarNudgeCard(starStore: starStore)
+                .staggerIn(2)
         }
     }
 
@@ -1396,6 +1400,7 @@ struct PanelRoot: View {
 
 
     @ObservedObject var updater = Updater.shared
+    @ObservedObject var starStore = GitHubStarStore.shared
     @ObservedObject var loginItem = RenderMode.isOfflineShot ? LoginItemManager.offlineStub : LoginItemManager.shared
     @State var priceUpdating = false
     @State var priceResult = ""

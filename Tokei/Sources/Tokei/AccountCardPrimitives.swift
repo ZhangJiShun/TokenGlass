@@ -315,6 +315,13 @@ struct CardNote: View {
 /// 离屏截图开关（不改用户设置）。
 enum AccountsShot {
     static let expand = ProcessInfo.processInfo.environment["TOKEI_ACCOUNT_EXPAND"] == "1"
+    /// `TOKEI_ACCOUNT_EDITING=1`：账号页「调整」面板一打开就展开。
+    static let editing = ProcessInfo.processInfo.environment["TOKEI_ACCOUNT_EDITING"] == "1"
+    /// `TOKEI_ACCOUNT_HIDDEN=grok,codex`：预设隐藏哪些卡片（只在这次截图里生效，不写用户设置）。
+    static let hidden: Set<String>? = ProcessInfo.processInfo.environment["TOKEI_ACCOUNT_HIDDEN"]
+        .map { AccountCardOrdering.decodeHidden($0) }
+    /// `TOKEI_ACCOUNT_REVEALED=codex`：模拟从提醒跳过来、临时显示的那张卡。
+    static let revealed = ProcessInfo.processInfo.environment["TOKEI_ACCOUNT_REVEALED"]
 }
 
 /// 可展开的一行：图标 + 标题 + 右侧摘要 + 箭头（收起朝右、展开朝下，和系统的展开三角一致）。整行可点。

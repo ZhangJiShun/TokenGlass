@@ -1051,3 +1051,9 @@ enum PerfVariant {
     /// 卡片（Card）不挂悬停区域。
     static let noCardHover = all.contains("nocardhover")
 }
+
+/// 上下按内容边界裁、左右多放出 `bleed` 的裁切形状（设置卡片、账号页「调整」列表用，见 settingsCardContainer）。
+struct VerticalOnlyClip: Shape {
+    var bleed: CGFloat
+    func path(in rect: CGRect) -> Path { Path(rect.insetBy(dx: -bleed, dy: 0)) }
+}

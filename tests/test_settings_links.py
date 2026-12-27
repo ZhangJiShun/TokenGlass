@@ -79,7 +79,7 @@ class SettingsLinkTests(unittest.TestCase):
             if key in reset_map:
                 if reset_map[key] not in items_block:
                     missing.append(f"{key} -> {reset_map[key]}")
-            elif key == "autoPricingEnabled":
+            elif key in ("autoPricingEnabled", "githubStarsEnabled"):
                 if key not in page_block:
                     missing.append(f"{key} (settingsPrivacyPage)")
             elif key not in items_block:

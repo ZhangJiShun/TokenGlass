@@ -57,9 +57,9 @@ final class KeyboardLock: ObservableObject {
         guard installTap() else { askForPermission(); return }
         buttonScreenID = FullscreenCoverWindow.screenID(FullscreenCoverWindow.screenUnderMouse())
         rebuildWindows()
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
-        ) { [weak self] _ in self?.rebuildWindows() }
+        screenObserver = FullscreenCoverWindow.observeScreenGeometryChanges { [weak self] in
+            self?.rebuildWindows()
+        }
         let seconds = Double(Self.minutes) * 60
         endsAt = Date().addingTimeInterval(seconds)
         let t = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
@@ -76,6 +76,7 @@ final class KeyboardLock: ObservableObject {
         timer?.invalidate(); timer = nil
         eventTap.stop()
         FullscreenCoverWindow.closeAll(&windows)
+        buttonScreenID = nil
         endsAt = nil
         locked = false
     }
