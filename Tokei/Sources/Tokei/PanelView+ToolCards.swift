@@ -141,9 +141,15 @@ extension PanelRoot {
             }
             Group {
             if x.fiveHourIsStale == true || x.weekIsStale == true || x.reserveLimit?.staleFlag == true {
+                let now = Int(Date().timeIntervalSince1970)
+                let resetPassed = (x.fiveHourIsStale == true && (x.fiveHourResetTime ?? Int.max) <= now)
+                    || (x.weekIsStale == true && (x.weekResetTime ?? Int.max) <= now)
+                    || x.reserveLimit?.staleFlag == true
                 staleQuotaFootnote(
                     updated: x.quotaUpdatedAt,
-                    help: L("窗口重置后本机又用过 Codex，旧读数不再准确；等下一条额度记录更新。"))
+                    help: resetPassed
+                        ? L("窗口重置后本机又用过 Codex，旧读数不再准确；等下一条额度记录更新。")
+                        : L("当前展示最近一次成功结果；登录态或网络恢复后会自动刷新。"))
             }
             if let cards = x.resetCards, cards.cardCount > 0 {
                 codexResetCardsRow(cards)

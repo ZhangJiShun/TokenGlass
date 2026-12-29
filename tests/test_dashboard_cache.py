@@ -307,3 +307,42 @@ class SwiftSourceRuleTests(unittest.TestCase):
         unguarded = [m.group(0) for m in calls
                      if "store.popoverVisible" not in source[max(0, m.start() - 240):m.start()]]
         self.assertEqual(unguarded, [], "强制重拉没有放在面板可见的判断后面")
+
+    def test_dashboard_does_not_dismiss_skeleton_before_base_payload_loads(self):
+        scope = _source("Tokei/DashboardScope.swift")
+        base_struct = _braced(scope, "struct Base")
+        self.assertIsNotNone(base_struct)
+        self.assertIn("var wrapped: RecapData", base_struct)
+        self.assertNotIn("var wrapped: RecapData?", base_struct)
+        self.assertNotIn("init() {}", base_struct)
+
+        dashboard = _source("Tokei/DashboardView.swift")
+        self.assertIn("@State private var base: DashboardScope.Base?", dashboard)
+        self.assertNotIn("@State private var base = DashboardScope.Base()", dashboard)
+
+        clear_cache = _braced(dashboard, "private func clearLocalCache()")
+        self.assertIsNotNone(clear_cache)
+        self.assertIn("base = nil", clear_cache)
+
+        scope_start = dashboard.find("private func applyCachedScope(")
+        self.assertGreaterEqual(scope_start, 0)
+        # 签名可能超过 _braced 的 80 字符上限，这里直接按括号深度提取函数体。
+        opening = dashboard.find("{", scope_start)
+        self.assertGreaterEqual(opening, 0)
+        depth = 0
+        end = opening
+        for i in range(opening, len(dashboard)):
+            depth += {"{": 1, "}": -1}.get(dashboard[i], 0)
+            if depth == 0:
+                end = i + 1
+                break
+        apply_scope = dashboard[scope_start:end]
+        guard_at = apply_scope.find("guard let")
+        resolve_at = apply_scope.find("DashboardScope.resolve(")
+        self.assertGreaterEqual(guard_at, 0, "applyCachedScope 必须先 guard let 非空 base")
+        self.assertGreater(resolve_at, guard_at, "guard let 必须出现在 DashboardScope.resolve 之前")
+
+        apply_payload = _braced(dashboard, "private func apply(_ payload:")
+        self.assertIsNotNone(apply_payload)
+        self.assertIn("DashboardScope.Base(payload)", apply_payload)
+        self.assertIn("applyCachedScope(using:", apply_payload)

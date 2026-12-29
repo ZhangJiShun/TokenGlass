@@ -107,7 +107,7 @@ def _usage_from_payload(ctx, payload):
         if key not in seen:
             seen.add(key)
             unique.append(event)
-    usage = cursor.usage_from_events(ctx, unique)
+    usage = cursor.usage_from_events(ctx, unique, grok_bot=True)
     usage["ranges"]["all"]["coverage"] = "本年"
     return usage
 
@@ -140,19 +140,49 @@ def _usage_only_fallback(now):
 
 
 def _use_result(ctx, payload, marker):
+    is_quota_only = bool(isinstance(payload, dict) and payload.get("_quota_only"))
     quota = from_payload(ctx, helper.merge_events(ctx, payload), payload.get("updated"))
     if not quota:
         return {}
     if not quota.get("available") and payload.get("quotaFetched") is False:
-        # 只有用量事件拉成功：额度沿用上一次的（保留它的抓取时间和过期时刻），换上新用量
+        # 只有用量事件拉成功：额度沿用上一次的（保留它的抓取时间和过期时刻），换上新用量；不拿 stale 副本盖写缓存
         previous = common.cached_quota(PROVIDER, marker, FALLBACK_TTL, ctx.now(), stale=True)
         if previous and previous.get("available"):
             previous["usage"] = quota["usage"]
             if "usage_fetch" in quota:
                 previous["usage_fetch"] = quota["usage_fetch"]
             return previous
+    if is_quota_only:
+        previous = common.cached_quota(PROVIDER, marker, None, ctx.now())
+        if previous and isinstance(previous.get("usage_fetch"), dict):
+            quota["usage_fetch"] = previous["usage_fetch"]
+        elif isinstance(quota.get("usage_fetch"), dict) and quota["usage_fetch"].get("status") == "unavailable":
+            quota.pop("usage_fetch", None)
+        if previous and "usage" not in quota and "usage" in previous:
+            quota["usage"] = previous["usage"]
     common.save_quota(PROVIDER, marker, quota, ctx.now())
     return quota
+
+
+def _retry_quota_only(ctx, marker, payload, quota):
+    """若本轮拉到了用量但额度失败，保留原时间戳和用量，并在后台只补查一次额度。"""
+    if (isinstance(payload, dict) and not payload.get("_quota_only")
+            and payload.get("quotaFetched") is False and payload.get("usageFetched") is True):
+        # 只有已有可用缓存额度需要刷新时，才原地更新其用量并单独在后台补查一次额度
+        raw_entry = common.cache_entry(PROVIDER)
+        if (isinstance(raw_entry, dict) and raw_entry.get("marker") == marker
+                and isinstance(raw_entry.get("quota"), dict) and raw_entry["quota"].get("available")):
+            updated_entry = dict(raw_entry["quota"])
+            if "usage" in quota:
+                updated_entry["usage"] = quota["usage"]
+            if "usage_fetch" in quota:
+                updated_entry["usage_fetch"] = quota["usage_fetch"]
+            common.save_quota(PROVIDER, marker, updated_entry, ctx.now(), preserve_fetched_at=True)
+            helper.start(ctx, marker, quota_only=True)
+            # 无论后台补查是否启动成功都记录本次尝试退避；补查成功后 take_result 仍会在退避期内直接接住
+            common.save_attempt(PROVIDER, marker, ctx.now())
+            return quota
+    return None
 
 
 def native_quota(ctx):
@@ -178,6 +208,18 @@ def native_quota(ctx):
             helper.start(ctx, marker)
         return cached
     fallback = common.cached_quota(PROVIDER, marker, FALLBACK_TTL, now, stale=True) or fallback
+    # 即使在退避窗口内，如果后台刚跑完一次 quota-only 补查结果，也要立即接住
+    finished = helper.take_result(ctx, marker)
+    if finished is not None:
+        quota = _use_result(ctx, finished, marker)
+        if quota:
+            retried = _retry_quota_only(ctx, marker, finished, quota)
+            return retried if retried is not None else quota
+        if finished.get("quotaFetched") is True or "quotaFetched" not in finished:
+            common.save_attempt(PROVIDER, marker, now, "empty")
+            return {}
+        common.save_attempt(PROVIDER, marker, now)
+        return fallback
     attempt = common.recent_attempt(PROVIDER, marker, TTL, now)
     if attempt == "empty":
         return {}
@@ -188,7 +230,8 @@ def native_quota(ctx):
         if payload is not None:
             quota = _use_result(ctx, payload, marker)
             if quota:
-                return quota
+                retried = _retry_quota_only(ctx, marker, payload, quota)
+                return retried if retried is not None else quota
             if payload.get("quotaFetched") is True or "quotaFetched" not in payload:
                 common.save_attempt(PROVIDER, marker, now, "empty")
                 return {}

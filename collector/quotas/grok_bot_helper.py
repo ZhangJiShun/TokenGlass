@@ -15,7 +15,7 @@ import re
 import subprocess
 import tempfile
 import time
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from . import common
 from ..core import paths
@@ -136,6 +136,7 @@ def take_result(ctx, marker):
         return None
     try:
         with open(result_path, "rb") as handle:
+            completed = int(os.fstat(handle.fileno()).st_mtime)
             raw = handle.read(MAX_RESULT_BYTES + 1)
     except OSError:
         return None
@@ -149,16 +150,23 @@ def take_result(ctx, marker):
         start = max(today - timedelta(days=1), date(today.year, 1, 1))
         common.write_json(state_path, dict(state, done=True, minimum_start=_midnight_ms(start)))
         return None
+    mode = state.get("mode") or "data"
     common.write_json(state_path, dict(state, done=True))
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    return payload if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    if mode == "quota":
+        return {"quotaFetched": True, "usageFetched": False, "updated": completed,
+                "sandUsage": payload, "_quota_only": True}
+    return payload
 
 
-def start(ctx, marker):
-    """后台没在跑就启动一次助手 → (是否有一次在跑, 是不是这次启动的)。"""
+def start(ctx, marker, *, quota_only=False):
+    """后台没在跑就启动一次助手 → (是否有一次在跑, 是不是这次启动的)。
+    quota_only=True 时只调用 --grok-bot-quota-json，避免慢网下重复拉整批用量事件。"""
     helper = helper_path(ctx)
     if not helper or not marker:
         return False, False
@@ -167,14 +175,15 @@ def start(ctx, marker):
     same = isinstance(state, dict) and state.get("marker") == marker
     if same and not state.get("done") and running(ctx, state):
         return True, False
-    since = events_since(ctx)
+    since = None if quota_only else events_since(ctx)
     minimum_start = state.get("minimum_start") if same else None
     year_start = int(datetime(ctx.now_datetime().year, 1, 1).timestamp() * 1000)
-    if isinstance(minimum_start, int) and year_start <= minimum_start <= int(ctx.now() * 1000):
+    if not quota_only and isinstance(minimum_start, int) and year_start <= minimum_start <= int(ctx.now() * 1000):
         since = max(since or 0, minimum_start)
-    else:
+    elif not quota_only:
         minimum_start = None
-    since_args = '--since "$3"' if since is not None else ""
+    flag = "--grok-bot-quota-json" if quota_only else "--grok-bot-data-json"
+    since_args = '--since "$3"' if (not quota_only and since is not None) else ""
     temporary = f"{result_path}.{os.getpid()}.tmp"
     snapshot = None
     try:
@@ -189,7 +198,7 @@ def start(ctx, marker):
         process = _spawn(
             ["/bin/sh", "-c",
              'umask 077; trap \'rm -f "$1" "$4"\' EXIT; '
-             f'"$0" --grok-bot-data-json {since_args} > "$1" && mv -f "$1" "$2"',
+             f'"$0" {flag} {since_args} > "$1" && mv -f "$1" "$2"',
              helper, temporary, result_path, str(since or ""), snapshot],
             env)
     except OSError:
@@ -201,7 +210,7 @@ def start(ctx, marker):
         return False, False
     _PROCESSES[process.pid] = process
     common.write_json(state_path, {"pid": process.pid, "started": int(ctx.now()), "marker": marker,
-                                   "minimum_start": minimum_start})
+                                   "minimum_start": minimum_start, "mode": "quota" if quota_only else "data"})
     return True, True
 
 
@@ -268,33 +277,51 @@ def events_since(ctx):
 
 
 def event_key(event):
+    event_id = event.get("usageEventId")
+    if isinstance(event_id, str) and event_id.strip():
+        return "usage-id:" + event_id
     key = event.get("eventKey")
     return key if isinstance(key, str) and key else json.dumps(event, sort_keys=True, separators=(",", ":"))
 
 
-def _fetch_status(payload, events, directory, year):
+def _event_moment(value):
+    stamp = common.number(value)
+    if stamp is None or stamp <= 0:
+        return None
+    try:
+        seconds = stamp / 1000.0 if stamp > 100_000_000_000 else stamp
+        return datetime.fromtimestamp(seconds)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _fetch_status(payload, events, directory, year, today=None):
     """把这次拉到的事件写进按天存档 → 这次查询的状态 {status, received_events, reported_events?, …}。
 
     助手报告的总数可能比给出的多：完整时这段日期以本次为准（没有事件的日子删掉存档），
     不完整时只补不删，保留存档里本次没返回的事件。
     """
+    today = today or date.today()
     status = {"status": "partial", "received_events": len(events)}
     reported = common.integer(payload.get("totalUsageEventsCount"))
     if reported is not None and reported >= 0:
         status["reported_events"] = reported
-    try:
-        start = datetime.fromtimestamp(int(payload.get("usageStartDate")) / 1000)
-    except (TypeError, ValueError, OSError, OverflowError):
+    start = _event_moment(payload.get("usageStartDate"))
+    if start is None or start.year != year or start.date() > today:
         return status
     first_full_day = (start.date() if start.time() == datetime.min.time()
                       else start.date() + timedelta(days=1)).isoformat()
     by_day, seen = {}, set()
     for event in events:
-        try:
-            moment = datetime.fromtimestamp(int(event.get("timestamp")) / 1000)
-        except (AttributeError, TypeError, ValueError, OSError, OverflowError):
+        if not isinstance(event, dict):
             continue
-        if moment.year != year or moment < start:
+        moment = _event_moment(event.get("timestamp"))
+        if moment is None or moment.year != year or moment < start or moment.date() > today:
+            continue
+        counters = event.get("tokenUsage")
+        if (not isinstance(counters, dict) or not any(
+                common.usage_int(counters.get(k)) for k in
+                ("inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"))):
             continue
         key = event_key(event)
         if key in seen:
@@ -347,7 +374,7 @@ def merge_events(ctx, payload):
     if "usageFetched" in payload:
         status = {"status": "unavailable"}
         if payload.get("usageFetched") is True and isinstance(events, list):
-            status = _fetch_status(payload, events, directory, year)
+            status = _fetch_status(payload, events, directory, year, today=ctx.now_datetime().date())
         payload = dict(payload, usageFetch=status)
     try:
         names = os.listdir(directory)

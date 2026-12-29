@@ -17,7 +17,7 @@ from ..core.cache import ToolCache
 from ..core.timeutil import RANGE_KEYS, parse_timestamp
 from . import _shared
 
-RULES_VERSION = 2   # 逐日带小时分布
+RULES_VERSION = 3   # 3：自动模式真实模型识别与流式更新合并
 
 
 def _first_file(candidates):
@@ -322,8 +322,34 @@ def message_usage(message):
             "usage_available": raw_in + out + cr + cw > 0, "request_id": str(request) if request else None}
 
 
+def _clean_model_name(value):
+    if not isinstance(value, str):
+        return None
+    name = value.strip()
+    return name if name else None
+
+
+def _is_auto_model(name):
+    return not name or name.strip().lower() == "auto"
+
+
+def _response_model(message, usage_dict, configured_model):
+    """提取 (模型名, 优先级)：用量字段/消息里的具体模型(3) > 配置的具体模型(2) > 仅 Auto(1) > 缺失(0)。"""
+    raw_usage_model = _clean_model_name(usage_dict.get("model")) if isinstance(usage_dict, dict) else None
+    raw_msg_model = _clean_model_name(message.get("model")) if isinstance(message, dict) else None
+    for candidate in (raw_usage_model, raw_msg_model):
+        if candidate and not _is_auto_model(candidate):
+            return candidate, 3
+    if configured_model and not _is_auto_model(configured_model):
+        return configured_model, 2
+    for candidate in (raw_usage_model, raw_msg_model, configured_model):
+        if candidate:
+            return candidate, 1
+    return None, 0
+
+
 def merge_response(existing, candidate):
-    """同一次回复的几行（流式分段、重写）合成一条：token 取多的那行，点数和估算取大，工具取并集。"""
+    """同一次回复的几行（流式分段、重写）合成一条：token 取多的那行，点数和估算取大，模型取优先级最高的，工具取并集。"""
     if existing is None:
         return dict(candidate)
     tokens = lambda event: sum(event.get(k, 0) for k in _TOKENS)
@@ -334,8 +360,11 @@ def merge_response(existing, candidate):
     merged["tools"] = sorted(set(existing.get("tools") or []) | set(candidate.get("tools") or []))
     merged["est"] = max(float(existing.get("est", 0) or 0), float(candidate.get("est", 0) or 0))
     merged["usage_available"] = bool(existing.get("usage_available") or candidate.get("usage_available"))
-    if not merged.get("model"):
+    other_rank = other.get("model_rank", 0 if not other.get("model") else (1 if _is_auto_model(other.get("model")) else 3))
+    merged_rank = merged.get("model_rank", 0 if not merged.get("model") else (1 if _is_auto_model(merged.get("model")) else 3))
+    if not merged.get("model") or other_rank > merged_rank:
         merged["model"] = other.get("model")
+        merged["model_rank"] = other_rank
     # 开始取最早的触发时刻，结束取最后一行
     starts = [v for v in (existing.get("start"), candidate.get("start")) if v]
     ends = [v for v in (existing.get("end"), candidate.get("end")) if v]
@@ -368,8 +397,9 @@ def _assistant_estimate(content, response_id):
 
 
 def parse_cli_file(path):
-    """一个会话记录 → {days: {日: {turns, est, active}}, responses: [回复], model}。"""
-    days, responses, by_message, model = {}, {}, {}, None
+    """一个会话记录 → {days: {日: {turns, est, active}}, responses: [回复], model, provisional_ids}。"""
+    days, responses, by_message, model, configured_model = {}, {}, {}, None, None
+    provisional_ids = set()
     previous = trigger = None   # trigger：最近一条用户消息或工具结果的时刻，下一次回复从这里算起
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         for line_number, line in enumerate(handle, 1):
@@ -384,8 +414,10 @@ def parse_cli_file(path):
                 continue
             kind = row.get("type")
             if kind == "runtime-config":
-                if row.get("model"):
-                    model = row["model"]
+                if "model" in row:
+                    configured_model = _clean_model_name(row.get("model"))
+                    if configured_model:
+                        model = configured_model
                 continue
             if kind not in ("user", "assistant"):
                 continue
@@ -412,21 +444,24 @@ def parse_cli_file(path):
                     if message_id:
                         key = str(message_id)
                         prior = None if key in by_message else responses.pop(key, None)
+                        if prior is not None and key != response_id:
+                            provisional_ids.add(key)
                         by_message[key] = response_id
                 elif message_id and str(message_id) in by_message:
                     response_id = by_message[str(message_id)]
                 else:
                     response_id = str(message_id or row.get("uuid") or row.get("id") or f"{path}:{line_number}")
                 estimate, tools = _assistant_estimate(content, response_id)
-                event_model = message.get("model") or model
-                if event_model:
-                    model = event_model
-                event = {"id": str(response_id), "day": day_key, "hour": local.hour, "model": event_model,
+                event_model, model_rank = _response_model(message, message.get("usage"), configured_model)
+                event = {"id": str(response_id), "day": day_key, "hour": local.hour,
+                         "model": event_model, "model_rank": model_rank,
                          "est": estimate, "tools": sorted(tools), "start": trigger, "end": moment, **usage}
                 existing = responses.get(str(response_id))
                 if prior is not None:
                     existing = merge_response(existing, prior)
-                responses[str(response_id)] = merge_response(existing, event)
+                merged = merge_response(existing, event)
+                responses[str(response_id)] = merged
+                model = merged["model"] or model
             else:
                 trigger = moment
                 if not row.get("isMeta") and not row.get("isSidechain"):
@@ -441,7 +476,8 @@ def parse_cli_file(path):
                     if texts:
                         day["turns"] += 1
                         day["est"] += sum(estimate_tokens(t) for t in texts)
-    return {"days": days, "responses": list(responses.values()), "model": model}
+    return {"days": days, "responses": list(responses.values()), "model": model,
+            "provisional_ids": sorted(provisional_ids)}
 
 
 def _new_cli_day():
@@ -505,7 +541,9 @@ def scan_cli(book, ranges, cache_dir=None, tool="qodercli"):
         entry = cache.files.get(path)
         if not entry or entry.get("sig") != signature:
             try:
-                entry = dict(parse_cli_file(path), sig=signature, mtime=st.st_mtime_ns)
+                parsed = parse_cli_file(path)
+                parsed.pop("provisional_ids", None)
+                entry = dict(parsed, sig=signature, mtime=st.st_mtime_ns)
             except OSError:
                 continue
             cache.put(path, entry)

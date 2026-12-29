@@ -10,6 +10,7 @@ import contextlib
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 from datetime import datetime, timezone
@@ -423,7 +424,7 @@ def windows(limits, now, consumed=None, updated=None):
     except (TypeError, ValueError, OverflowError):
         age = None
     for pct, reset in (("p5", "r5"), ("pw", "rw")):
-        if out[reset] and now > out[reset]:
+        if out[reset] and now >= out[reset]:
             if (consumed or {}).get(pct) == 0:
                 out[pct], out[reset] = 0.0, None
             elif out[pct] is not None:
@@ -438,7 +439,131 @@ def windows(limits, now, consumed=None, updated=None):
     return out
 
 
+def _duration_slot(limits, duration, legacy_name):
+    if not isinstance(limits, dict):
+        return None, None
+    for name in ("primary", "secondary"):
+        slot = limits.get(name)
+        if not isinstance(slot, dict):
+            continue
+        minutes = slot.get("window_minutes")
+        if minutes == duration or (minutes is None and name == legacy_name):
+            used, reset = slot.get("used_percent"), slot.get("resets_at")
+            if (type(used) in (int, float) and math.isfinite(used) and 0 <= used <= 100
+                    and type(reset) in (int, float) and math.isfinite(reset) and reset > 0):
+                return name, slot
+    return None, None
+
+
+def _week_slot(limits):
+    return _duration_slot(limits, WEEK_MINUTES, "secondary")
+
+
+def _five_slot(limits):
+    return _duration_slot(limits, 300, "primary")
+
+
+def _same_week_reading(left, right):
+    _, a = _week_slot(left)
+    _, b = _week_slot(right)
+    return bool(a and b and (left or {}).get("plan_type") == (right or {}).get("plan_type")
+                and a["used_percent"] == b["used_percent"] and abs(a["resets_at"] - b["resets_at"]) <= 2)
+
+
+def _same_five_reading(left, right):
+    if not isinstance(left, dict) or not isinstance(right, dict) or left.get("plan_type") != right.get("plan_type"):
+        return False
+    _, a = _five_slot(left)
+    _, b = _five_slot(right)
+    if not a or not b or a != b:
+        return False
+    _, w1 = _week_slot(left)
+    _, w2 = _week_slot(right)
+    return bool(w1 and w2 and abs(w1["resets_at"] - w2["resets_at"]) <= 2)
+
+
+def resolve_week_replay(entry, entries, live, at):
+    """恢复旧会话可能给旧周额度贴上新时间：若有更新的独立观测则替换周窗口，保留最新 5h 与 0% 回满。"""
+    limits = entry.get("limits")
+    name, week = _week_slot(limits)
+    since = common.iso_epoch(entry.get("week_since"))
+    if not week or not at or not since or since >= at or week["resets_at"] <= at or week["used_percent"] == 0:
+        return limits, at
+    candidates = []
+    if live:
+        candidates.append((live[0], float(live[2])))
+    for other in entries or ():
+        if other is entry or not other.get("limits_ts") or not other.get("limits"):
+            continue
+        ts = common.iso_epoch(other["limits_ts"])
+        if ts is not None:
+            candidates.append((other["limits"], float(ts)))
+    candidates.sort(key=lambda item: item[1])
+    best, observed = None, float(since)
+    for other, ts in candidates:
+        if not observed < ts < at or at - ts > STALE_AFTER:
+            continue
+        _, prior = _week_slot(other)
+        if not prior or entry.get("plan") != (other or {}).get("plan_type") or prior["resets_at"] <= at:
+            continue
+        if abs(prior["resets_at"] - week["resets_at"]) <= 2 and prior["used_percent"] > week["used_percent"]:
+            best, observed = prior, ts
+    if best is None:
+        return limits, at
+    return {**limits, name: best}, min(at, int(observed))
+
+
+def resolve_five_replay(entry, entries, live, at):
+    """防止恢复会话在服务端已报 5h 耗尽后回放更低的旧 5h 读数。"""
+    limits = entry.get("limits")
+    name, five = _five_slot(limits)
+    _, week = _week_slot(limits)
+    since = common.iso_epoch(entry.get("five_since"))
+    if (not five or not week or not at or not since or since >= at
+            or five["resets_at"] <= at or five["used_percent"] >= 100):
+        return None
+    candidates = []
+    if live:
+        candidates.append((live[0], float(live[2])))
+    for other in entries or ():
+        if other is entry or not other.get("limits_ts") or not other.get("limits"):
+            continue
+        ts = common.iso_epoch(other["limits_ts"])
+        if ts is not None:
+            candidates.append((other["limits"], float(ts)))
+    candidates.sort(key=lambda item: item[1])
+    best, observed = None, float(since)
+    for other, ts in candidates:
+        if not observed < ts < at or at - ts > STALE_AFTER:
+            continue
+        if not isinstance(other, dict) or other.get("plan_type") != entry.get("plan"):
+            continue
+        _, other_week = _week_slot(other)
+        _, prior = _five_slot(other)
+        if (not other_week or not prior or prior["resets_at"] <= at
+                or abs(other_week["resets_at"] - week["resets_at"]) > 2
+                or abs(prior["resets_at"] - five["resets_at"]) > 120):
+            continue
+        if not (0 <= other_week["used_percent"] - week["used_percent"] <= 3):
+            continue
+        best, observed = prior, ts
+    if best and best["used_percent"] == 100:
+        return name, best, int(observed)
+    return None
+
+
 # ---------------------------------------------------------------- 实时额度（wham/usage）
+
+def _any_window_expired(limits, now):
+    for _name, slot in _slots(limits):
+        try:
+            reset = slot.get("resets_at")
+            if reset is not None and float(reset) <= now:
+                return True
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return False
+
 
 def _cached_live(path, max_age, now, account, auth=None, keep_open_window=False):
     """缓存里的实时读数 → (读数, 套餐, 抓取时刻) 或 None。"""
@@ -453,6 +578,8 @@ def _cached_live(path, max_age, now, account, auth=None, keep_open_window=False)
     try:
         fetched_at = float(fetched_at)
     except (TypeError, ValueError, OverflowError):
+        return None
+    if not keep_open_window and _any_window_expired(limits, now):
         return None
     if exhausted_until(limits, now) is not None:
         max_age = max(max_age, EXHAUSTED_RECHECK)
@@ -824,12 +951,12 @@ def _log_inputs(ctx):
         kept = limits.get(name)
         return (kept[0], kept[1]) if isinstance(kept, (list, tuple)) and len(kept) == 2 else (None, None)
 
-    return slot, days.get("main") or {}, days.get("reserve") or {}
+    return slot, days.get("main") or {}, days.get("reserve") or {}, inputs.get("entries") or []
 
 
 def fetch(ctx):
     now = ctx.now()
-    slot, main_days, reserve_days = _log_inputs(ctx)
+    slot, main_days, reserve_days, all_entries = _log_inputs(ctx)
     third_party = uses_third_party_provider(ctx.env)
     live_enabled = ctx.env.get("TOKEI_CODEX_LIVE_QUOTA") != "0"
     cred = credentials(common.load_json(_codex_file("auth.json", ctx.env), {}))
@@ -841,6 +968,7 @@ def fetch(ctx):
     if limits is None and any_limits is not None and not is_reserve(any_limits):
         limits, plan, limits_ts = any_limits, any_limits.get("plan_type"), any_ts
     updated = common.iso_epoch(limits_ts)
+    latest_entry = max(all_entries, key=lambda item: item.get("limits_ts") or "", default=None)
 
     identity = None
     live = None
@@ -859,6 +987,15 @@ def fetch(ctx):
             bound = _load_dict(common.state_path(LIVE_CACHE))
             if bound.get("limits") == live_limits_ and bound.get("fetched_at") == fetched_at:
                 identity = bound.get("account_key")
+    if latest_entry is not None and limits is latest_entry.get("limits") and updated:
+        logged_at = int(updated)
+        limits, updated = resolve_week_replay(latest_entry, all_entries, live, logged_at)
+        five_replay = (resolve_five_replay(latest_entry, all_entries, live, logged_at)
+                       if _same_five_reading(limits, latest_entry["limits"]) else None)
+        if five_replay is not None:
+            slot_name, five_slot, observed = five_replay
+            limits = {**limits, slot_name: five_slot}
+            updated = min(updated, observed)
 
     # 窗口翻篇后本机又用了多少：分清“确实回满了”和“读数已经不准”
     resets = windows(limits, 0)

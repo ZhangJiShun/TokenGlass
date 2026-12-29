@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import tempfile
+from unittest import mock
 import unittest
 from datetime import date, timedelta
 
@@ -63,15 +64,16 @@ class ReconcileMatchesOldScript(LedgerTestCase):
         self.assertGreaterEqual(len(cases), 24)
         for case in cases:
             with self.subTest(tool=case["tool"], seed=case["seed"]):
-                self.write({"v": 1, "tools": {case["tool"]: to_real(case["stored"])}})
-                book = Ledger(self.path).open()
-                sources = None
-                if case["source_days"] is not None:
-                    sources = {name: to_real(days) for name, days in case["source_days"].items()}
-                merged = book.reconcile(case["tool"], to_real(copy.deepcopy(case["live"])), sources)
-                self.assertEqual(to_offset(plain(merged)), case["merged"])
-                self.assertEqual(book.flush(), case["error"])
-                self.assertEqual(to_offset(self.read()["tools"][case["tool"]]), case["written"])
+                with mock.patch.object(ledger_module, "CLAUDE_ACCOUNTING_VERSION", 2):
+                    self.write({"v": 1, "tools": {case["tool"]: to_real(case["stored"])}})
+                    book = Ledger(self.path).open()
+                    sources = None
+                    if case["source_days"] is not None:
+                        sources = {name: to_real(days) for name, days in case["source_days"].items()}
+                    merged = book.reconcile(case["tool"], to_real(copy.deepcopy(case["live"])), sources)
+                    self.assertEqual(to_offset(plain(merged)), case["merged"])
+                    self.assertEqual(book.flush(), case["error"])
+                    self.assertEqual(to_offset(self.read()["tools"][case["tool"]]), case["written"])
 
 
 class OpenAndFlush(LedgerTestCase):

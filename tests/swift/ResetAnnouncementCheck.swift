@@ -277,6 +277,145 @@ struct ResetAnnouncementCheck {
         }
         try expect(pf.highlight(at: pointStart.addingTimeInterval(3600 + 6 * 3600)) == nil, "overdue capped after 6h")
         try expect(pf.isOverdueCapped(pf.current!, at: pointStart.addingTimeInterval(3600 + 6 * 3600)), "capped flag")
+
+        // AIHOT 真实模式 1：presentation.status == "in_progress" 的截止型事件
+        let iso = ISO8601DateFormatter()
+        let deadlineInProgress: [String: Any] = [
+            "id": "deadline-ip", "type": "direct_reset", "status": "announced",
+            "presentation": ["status": "in_progress"],
+            "estimate": ["from": "2026-10-15T14:00:00+08:00", "through": "2026-10-15T16:00:00+08:00"],
+            "schedule": ["from": "2026-10-15T16:00:00+08:00", "through": "2026-10-15T16:00:00+08:00",
+                         "precision": "deadline"],
+        ]
+        let deadlineIPFeed = try ResetFeed.decode(Self.feed([deadlineInProgress]))
+        let deadlineIPEvent = deadlineIPFeed.current!
+        let deadlineIPEnd = iso.date(from: "2026-10-15T16:00:00+08:00")!
+        try expect(deadlineIPEvent.timing == .deadline, "in_progress deadline schedule stays deadline")
+        try expect(deadlineIPEvent.phase(at: iso.date(from: "2026-10-15T12:00:00+08:00")!) == .deadline(deadlineIPEnd),
+                   "in_progress deadline before end is deadline phase, not inProgress")
+        guard case .announced? = deadlineIPFeed.highlight(at: iso.date(from: "2026-10-15T12:00:00+08:00")!) else {
+            throw NSError(domain: "in_progress deadline far is announced", code: 1)
+        }
+        guard case .deadlineSoon? = deadlineIPFeed.highlight(at: iso.date(from: "2026-10-15T14:00:00+08:00")!) else {
+            throw NSError(domain: "in_progress deadline within 3h is deadlineSoon", code: 1)
+        }
+        try expect(deadlineIPEvent.phase(at: deadlineIPEnd.addingTimeInterval(60)) == .overdue,
+                   "in_progress deadline past end is overdue")
+        try expect(deadlineIPFeed.isOverdueCapped(deadlineIPEvent, at: deadlineIPEnd.addingTimeInterval(60)),
+                   "in_progress deadline past end is capped")
+        try expect(deadlineIPFeed.highlight(at: deadlineIPEnd.addingTimeInterval(60)) == nil,
+                   "in_progress deadline past end never hangs as 重置中")
+
+        let wideInProgress: [String: Any] = [
+            "id": "wide-ip", "type": "direct_reset", "status": "announced",
+            "presentation": ["status": "in_progress"],
+            "estimate": ["from": "2026-12-25T06:51:00+08:00", "through": "2026-12-25T18:51:00+08:00"],
+        ]
+        let wideIPFeed = try ResetFeed.decode(Self.feed([wideInProgress]))
+        let wideIPEvent = wideIPFeed.current!
+        let wideIPEnd = iso.date(from: "2026-12-25T18:51:00+08:00")!
+        try expect(wideIPEvent.timing == .deadline, "12h estimate is deadline type")
+        try expect(wideIPEvent.phase(at: iso.date(from: "2026-12-25T10:00:00+08:00")!) == .deadline(wideIPEnd),
+                   "wide in_progress before end is deadline phase")
+        guard case .announced? = wideIPFeed.highlight(at: iso.date(from: "2026-12-25T10:00:00+08:00")!) else {
+            throw NSError(domain: "wide in_progress far is announced", code: 1)
+        }
+        guard case .deadlineSoon? = wideIPFeed.highlight(at: iso.date(from: "2026-12-25T16:30:00+08:00")!) else {
+            throw NSError(domain: "wide in_progress within 3h is deadlineSoon", code: 1)
+        }
+        try expect(wideIPEvent.phase(at: wideIPEnd.addingTimeInterval(60)) == .overdue,
+                   "wide in_progress past end is overdue")
+        try expect(wideIPFeed.isOverdueCapped(wideIPEvent, at: wideIPEnd.addingTimeInterval(60)),
+                   "wide in_progress past end is capped")
+        try expect(wideIPFeed.highlight(at: wideIPEnd.addingTimeInterval(60)) == nil,
+                   "wide in_progress past end never hangs as 重置中")
+
+        // AIHOT 真实模式 2：presentation.status == "in_progress" 的准点型事件
+        let pointInProgress: [String: Any] = [
+            "id": "point-ip", "type": "direct_reset", "status": "announced",
+            "presentation": ["status": "in_progress"],
+            "estimate": ["from": "2026-10-15T08:00:00+08:00", "through": "2026-10-15T09:00:00+08:00"],
+        ]
+        let pointIPFeed = try ResetFeed.decode(Self.feed([pointInProgress]))
+        let pointIPEvent = pointIPFeed.current!
+        try expect(pointIPEvent.phase(at: iso.date(from: "2026-10-15T08:30:00+08:00")!) == .inProgress,
+                   "point in_progress before end stays inProgress")
+        try expect(pointIPEvent.phase(at: iso.date(from: "2026-10-15T14:00:00+08:00")!) == .overdue,
+                   "point in_progress 5h past end is overdue")
+        try expect(!pointIPFeed.isOverdueCapped(pointIPEvent, at: iso.date(from: "2026-10-15T14:00:00+08:00")!),
+                   "point in_progress 5h past end not yet capped")
+        guard case .active? = pointIPFeed.highlight(at: iso.date(from: "2026-10-15T14:00:00+08:00")!) else {
+            throw NSError(domain: "point in_progress 5h past end stays active", code: 1)
+        }
+        try expect(pointIPFeed.isOverdueCapped(pointIPEvent, at: iso.date(from: "2026-10-15T15:00:00+08:00")!),
+                   "point in_progress 6h past end is capped")
+        try expect(pointIPFeed.highlight(at: iso.date(from: "2026-10-15T15:00:00+08:00")!) == nil,
+                   "point in_progress 6h past end leaves highlight")
+
+        let exactInProgress: [String: Any] = [
+            "id": "exact-ip", "type": "direct_reset", "status": "announced",
+            "presentation": ["status": "in_progress"],
+            "estimate": ["from": "2026-10-15T09:00:00+08:00", "through": "2026-10-15T09:00:00+08:00"],
+        ]
+        let exactIPFeed = try ResetFeed.decode(Self.feed([exactInProgress]))
+        let exactIPEvent = exactIPFeed.current!
+        try expect(exactIPEvent.phase(at: iso.date(from: "2026-10-15T08:30:00+08:00")!) == .inProgress,
+                   "exact in_progress before timestamp stays inProgress")
+        try expect(exactIPEvent.phase(at: iso.date(from: "2026-10-15T14:00:00+08:00")!) == .overdue,
+                   "exact in_progress 5h past timestamp is overdue")
+        try expect(!exactIPFeed.isOverdueCapped(exactIPEvent, at: iso.date(from: "2026-10-15T14:00:00+08:00")!),
+                   "exact in_progress 5h past timestamp not yet capped")
+        guard case .active? = exactIPFeed.highlight(at: iso.date(from: "2026-10-15T14:00:00+08:00")!) else {
+            throw NSError(domain: "exact in_progress 5h past timestamp stays active", code: 1)
+        }
+        try expect(exactIPFeed.isOverdueCapped(exactIPEvent, at: iso.date(from: "2026-10-15T15:00:00+08:00")!),
+                   "exact in_progress 6h past timestamp is capped")
+        try expect(exactIPFeed.highlight(at: iso.date(from: "2026-10-15T15:00:00+08:00")!) == nil,
+                   "exact in_progress 6h past timestamp leaves highlight")
+
+        // 跨过更新已确认事件的历史未确认记录不再当 current
+        let codexRealEvents: [[String: Any]] = [
+            ["id": "c-1228", "type": "direct_reset", "status": "confirmed", "occurredOn": "2026-12-28",
+             "presentation": ["status": "in_progress"],
+             "estimate": ["from": "2026-12-27T09:21:52+08:00", "through": "2026-12-28T08:00:00+08:00"],
+             "schedule": ["from": "2026-12-28T08:00:00+08:00", "through": "2026-12-28T08:00:00+08:00",
+                          "precision": "deadline"]],
+            ["id": "c-0612", "type": "reset_credit", "status": "confirmed", "occurredOn": "2026-06-12",
+             "presentation": ["status": "confirmed"]],
+            ["id": "c-1227", "type": "direct_reset", "status": "confirmed",
+             "confirmedAt": "2026-12-27T09:21:52+08:00",
+             "presentation": ["status": "confirmed"]],
+            ["id": "old-1226", "type": "direct_reset", "status": "announced",
+             "presentation": ["status": "in_progress"],
+             "estimate": ["from": "2026-12-26T03:39:35+08:00", "through": "2026-12-26T05:00:00+08:00"],
+             "schedule": ["from": "2026-12-26T05:00:00+08:00", "through": "2026-12-26T05:00:00+08:00",
+                          "precision": "deadline"]],
+            ["id": "old-1125", "type": "reset_credit", "status": "announced",
+             "presentation": ["status": "in_progress"],
+             "estimate": ["from": "2026-11-25T08:30:00+08:00", "through": "2026-11-25T13:30:00+08:00"]],
+        ]
+        let codexRealFeed = try ResetFeed.decode(Self.feed(codexRealEvents))
+        let codexCheckAt = iso.date(from: "2026-12-28T15:35:00+08:00")!
+        try expect(codexRealFeed.current == nil, "historical unconfirmed events behind newer confirmed are skipped")
+        try expect(codexRealFeed.highlights(at: codexCheckAt).isEmpty, "codex real feed has no stale highlights")
+
+        // 反向正例：已确认排在前面，但未确认事件时间在后面，仍应作为 current
+        let futureAfterConfirmed = try ResetFeed.decode(Self.feed([morning, deadline]))
+        try expect(futureAfterConfirmed.current?.id == "tomorrow",
+                   "future unconfirmed event after newer confirmed stays current")
+
+        // 只有 occurredOn（无 confirmedAt / window）的已确认事件也能屏蔽更早的历史未确认记录
+        let occurredOnlyConfirmed: [String: Any] = [
+            "id": "occ-only", "type": "direct_reset", "status": "confirmed",
+            "occurredOn": "2026-12-15", "presentation": ["status": "confirmed"],
+        ]
+        let olderUnconfirmed: [String: Any] = [
+            "id": "older-1214", "type": "direct_reset", "status": "announced",
+            "presentation": ["status": "announced"],
+            "estimate": ["from": "2026-12-14T10:00:00+08:00", "through": "2026-12-14T12:00:00+08:00"],
+        ]
+        let occFeed = try ResetFeed.decode(Self.feed([occurredOnlyConfirmed, olderUnconfirmed]))
+        try expect(occFeed.current == nil, "occurredOn-only confirmed masks earlier unconfirmed event")
     }
 
     // MARK: 本机额度佐证：周额度在原定时间之前回满 = 提前重置

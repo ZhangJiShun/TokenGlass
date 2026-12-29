@@ -17,11 +17,11 @@ from ..core.cache import ToolCache
 from ..core.compressed import open_log
 from ..core.models import representatives, display_name, token_model_rows
 from ..core.pricing import RESERVE_MODEL, is_reserve_model
-from ..core.timeutil import RANGE_KEYS, parse_timestamp
+from ..core.timeutil import RANGE_KEYS, parse_timestamp, usage_local_day_hour
 from . import _shared
 
 TOOL = "codex"
-RULES_VERSION = 3   # 3：事件里多记服务档位（service_tier）
+RULES_VERSION = 4   # 4：追踪 week_since/five_since、自动审查子线程去重与清理前暂存恢复
 
 FOUR = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _MARKERS = (b'"token_count"', b'"token_usage_record"', b'"task_started"', b'"turn_context"',
@@ -188,6 +188,33 @@ def _ms(moment):
     return int(moment.timestamp() * 1000)
 
 
+def _duration_slot(limits, duration, legacy_name):
+    if not isinstance(limits, dict):
+        return None
+    for name in ("primary", "secondary"):
+        slot = limits.get(name)
+        if not isinstance(slot, dict):
+            continue
+        minutes = slot.get("window_minutes")
+        if minutes == duration or (minutes is None and name == legacy_name):
+            used, reset = slot.get("used_percent"), slot.get("resets_at")
+            if (type(used) in (int, float) and 0 <= used <= 100
+                    and type(reset) in (int, float) and reset > 0):
+                return slot
+    return None
+
+
+def _same_slot_reading(left, right, duration, legacy_name):
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return False
+    if left.get("plan_type") != right.get("plan_type"):
+        return False
+    a = _duration_slot(left, duration, legacy_name)
+    b = _duration_slot(right, duration, legacy_name)
+    return bool(a and b and a["used_percent"] == b["used_percent"]
+                and abs(a["resets_at"] - b["resets_at"]) <= 2)
+
+
 class FileParser:
     """一个会话文件的解析状态机；状态可以存进缓存，下次接着喂新行。"""
 
@@ -206,13 +233,16 @@ class FileParser:
         self.first = state.get("first")
         # 额度读数：{"codex" | "any" | "reserve": [时间, rate_limits]}，各留时间最新的一条
         self.limits = dict(state.get("limits") or {})
+        self.week_since = state.get("week_since")
+        self.five_since = state.get("five_since")
 
     def state(self):
         return {"model": self.model, "service_tier": self.service_tier,
                 "rids": sorted(self.response_ids), "pending": self.pending,
                 "legacy": self.legacy,
                 "prev_total": list(self.prev_total) if self.prev_total is not None else None,
-                "trigger": self.trigger, "first": self.first, "limits": self.limits}
+                "trigger": self.trigger, "first": self.first, "limits": self.limits,
+                "week_since": self.week_since, "five_since": self.five_since}
 
     def feed(self, raw):
         """处理一行（bytes，可带结尾换行）。"""
@@ -267,6 +297,12 @@ class FileParser:
         for slot in slots:
             kept = self.limits.get(slot)
             if not kept or stamp > kept[0]:
+                if slot == "codex":
+                    previous = kept[1] if kept else None
+                    if not self.week_since or not _same_slot_reading(limits, previous, 10080, "secondary"):
+                        self.week_since = stamp
+                    if not self.five_since or not _same_slot_reading(limits, previous, 300, "primary"):
+                        self.five_since = stamp
                 self.limits[slot] = [stamp, limits]
 
     def _item(self, started_ms):
@@ -492,7 +528,93 @@ def _first_two_keys(events):
     return None
 
 
-def copied_prefix(path, entries):
+def _review_replay_head(path, entry):
+    """若子线程疑似继承了兄弟线程的 codex-auto-review 快照，返回它的第一条事件；否则 None。"""
+    if entry.get("page") is not None or not entry.get("parent"):
+        return None
+    events = entry.get("events") or ()
+    if not events:
+        return None
+    first = events[0]
+    if (len(first) < TIER + 1 or first[RID] or first[MODEL] != "codex-auto-review"
+            or event_key(first) is None):
+        return None
+    if len(events) >= 2:
+        nxt = events[1]
+        if (len(nxt) < TIER + 1 or not nxt[RID] or nxt[MODEL] != first[MODEL]
+                or event_key(nxt) is None
+                or any(nxt[2 + i] is None or first[2 + i] is None or nxt[2 + i] - nxt[6 + i] != first[2 + i]
+                       for i in range(4))):
+            return None
+    elif first[2:6] == first[6:10]:
+        return None
+    return first
+
+
+def _starts_with_token_count(path, first):
+    """确认文件在任何 trigger/item 之前就以匹配时间戳的 event_msg/token_count 开头。"""
+    try:
+        with open_log(path) as handle:
+            for _ in range(32):
+                raw = handle.readline(_META_LINE_BYTES)
+                if not raw:
+                    break
+                head = raw[:_HEAD_BYTES]
+                fast = _FAST_HEAD.match(head)
+                if fast and (fast.group(2), fast.group(3)) in _TRIGGERS:
+                    return False
+                if b'"item_completed"' in head and _OUTPUT_ITEM.search(head):
+                    return False
+                if b'"token_count"' not in head:
+                    continue
+                record = json.loads(raw.decode("utf-8", errors="ignore"))
+                if (isinstance(record, dict) and record.get("type") == "event_msg"
+                        and (record.get("payload") or {}).get("type") == "token_count"
+                        and parse_timestamp(record.get("timestamp", "")) == parse_timestamp(first[TS])):
+                    return True
+    except (OSError, ValueError, TypeError):
+        pass
+    return False
+
+
+def review_replay_days(entries):
+    """识别继承自更早兄弟线程的自动审查快照 → {路径: 该首条事件所在日期}。"""
+    families = {}
+    for path, entry in entries.items():
+        parent = entry.get("parent")
+        if parent and entry.get("sid") and entry.get("events"):
+            families.setdefault(parent, {})[path] = entry
+    replays = {}
+    for siblings in families.values():
+        if len(siblings) < 2:
+            continue
+        heads, wanted = {}, {}
+        for path, entry in siblings.items():
+            first = _review_replay_head(path, entry)
+            if first is not None:
+                heads[path] = first
+                wanted.setdefault(event_key(first), []).append(path)
+        if not wanted:
+            continue
+        matched = set()
+        for path, entry in siblings.items():
+            for row in entry.get("events") or ():
+                if len(row) < TIER + 1 or not row[RID] or row[MODEL] != "codex-auto-review":
+                    continue
+                for child in wanted.get(event_key(row), ()):
+                    if siblings[child]["sid"] == entry["sid"]:
+                        continue
+                    earlier = parse_timestamp(row[TS])
+                    start = parse_timestamp(heads[child][TS])
+                    if earlier and start and earlier.timestamp() < start.timestamp():
+                        matched.add(child)
+        for child in matched:
+            if _starts_with_token_count(child, heads[child]):
+                replays[child] = heads[child][DAY]
+    return replays
+
+
+def copied_prefix(path, entries, review_replays=None):
     """这个文件开头有多少条事件是从别的会话复制来的（分叉、回放），要丢掉。"""
     events = entries[path]["events"]
     by_session = {e["sid"]: p for p, e in entries.items() if e["sid"]}
@@ -500,6 +622,8 @@ def copied_prefix(path, entries):
     parent = by_session.get(entries[path]["parent"])
     if parent and parent != path:
         drop = _common_prefix(events, entries[parent]["events"])
+    if drop == 0 and review_replays and path in review_replays:
+        drop = 1
     prefix = _first_two_keys(events)
     if drop == 0 and prefix is not None and len(events) >= 2:
         first_ts = str(events[0][TS])
@@ -572,7 +696,9 @@ def file_days(events, book, seen=None):
         model = event_model(event, book)
         tier = event[TIER] if len(event) > TIER else None
         cost = book.codex_cost(model, li, lc, lo, tier=tier)
-        day = days.setdefault(event[DAY], _new_day())
+        located = usage_local_day_hour(event[TS])
+        day_key = located[0] if located is not None else event[DAY]
+        day = days.setdefault(day_key, _new_day())
         day["in"] += li
         day["cached"] += lc
         day["out"] += lo
@@ -585,11 +711,9 @@ def file_days(events, book, seen=None):
         if event[GEN]:
             perf.add_sample(day.setdefault("perf", {}), model, lo, event[GEN], event[TTFT])
         # 按本地小时分布的 in + out（含缓存），额度用它算“重置之后又用了多少”；主账和 Reserve 分开
-        hours = day.setdefault("_hours", {False: [0] * 24, True: [0] * 24})
-        try:
-            hours[is_reserve_model(model)][datetime.fromisoformat(event[TS]).astimezone().hour] += li + lo
-        except (TypeError, ValueError):
-            pass
+        if located is not None:
+            hours = day.setdefault("_hours", {False: [0] * 24, True: [0] * 24})
+            hours[is_reserve_model(model)][located[1]] += li + lo
     return days
 
 
@@ -639,6 +763,7 @@ def valid_entry(entry):
 
 
 def scan(book, ranges, cache_dir=None, dirs=None):
+    ledger.observe_usage_zone()
     files = manifest(dirs)
     parts = {"dirs": dirs, "files": memo.files_digest(files), "rules": RULES_VERSION}
     return memo.run(TOOL, parts, lambda: _scan(book, ranges, cache_dir, files), book, ranges, cache_dir,
@@ -663,9 +788,31 @@ def _scan(book, ranges, cache_dir, files):
             entry["proj"] = session_cwd(path)
             cache.put(path, entry)
         entries[path] = entry
+    pending_day = cache.meta.get("pending_day")
+    removed = {}
+    if isinstance(pending_day, str) and pending_day:
+        for path, old in cache.files.items():
+            if path in entries or not isinstance(old, dict):
+                continue
+            if old.get("sid") and old.get("pending_days", {}).get(pending_day):
+                # 排除可能含继承自动审查快照的分叉文件
+                day_snapshot = old["pending_days"][pending_day]
+                if not (old.get("parent") and "codex-auto-review" in (day_snapshot.get("models") or {})):
+                    removed[path] = {"sid": old["sid"], "days": {pending_day: day_snapshot}}
+    result, pending_by_path = summarize(entries, book, ranges, removed=removed, pending_day=pending_day)
+    for path, entry in entries.items():
+        if pending_by_path.get(path):
+            if entry.get("pending_days") != pending_by_path[path]:
+                entry["pending_days"] = pending_by_path[path]
+                cache.put(path, entry)
+    active = ledger.active()
+    if active is not None and active.dirty and not active.urgent:
+        cache.set_meta("pending_day", ranges.today.isoformat())
+    else:
+        cache.set_meta("pending_day", None)
     cache.keep_only(entries)
     cache.save()
-    return summarize(entries, book, ranges)
+    return result
 
 
 def inherit_resumed_tiers(entries):
@@ -693,13 +840,41 @@ def inherit_resumed_tiers(entries):
                     last_tier = event[TIER]
 
 
-def summarize(entries, book, ranges):
+def _recover_pending_day(removed, pending_day, active_sids, main_sources, reserve_sources):
+    """会话在两次账本写盘间隙被清理时，用缓存里最后一次已去重的当日统计补记进来源快照。"""
+    active_ledger = ledger.active()
+    if not removed or not pending_day or active_ledger is None:
+        return
+    missing = {p: row for p, row in removed.items() if row["sid"] not in active_sids}
+    if not missing:
+        return
+    for tool_name, target in (("codex", main_sources), ("codex_reserve", reserve_sources)):
+        kept = active_ledger.stored_days(tool_name).get(pending_day) or {}
+        stored_sources = kept.get("_sources") or {}
+        if kept and ("_sources" not in kept or "legacy" in stored_sources):
+            continue
+        for row in missing.values():
+            sid = str(row["sid"])
+            part = (row["days"].get(pending_day) or {}).get(tool_name)
+            if not part or not _has_usage(part):
+                continue
+            previous = stored_sources.get(ledger.source_id(sid)) or {}
+            if (ledger.record_version(previous) > ledger.CODEX_ACCOUNTING_VERSION
+                    or ledger.token_sum(previous, tool_name) >= ledger.token_sum(part, tool_name)):
+                continue
+            target.setdefault(sid, {})[pending_day] = _source_day(
+                target.get(sid, {}).get(pending_day), part, part.get("hours") or [0] * 24)
+            active_ledger.mark_dirty()
+
+
+def summarize(entries, book, ranges, *, removed=None, pending_day=None):
     # 下面会改动事件（补 ID、改记 Reserve、续读档位），这些只对本轮有效，不能写回缓存
     entries = {path: dict(entry, events=[list(e) for e in entry["events"]])
                for path, entry in entries.items()}
     link_resumed_segments(entries, book)
     kept = canonical_copies(entries)
     inherit_resumed_tiers(kept)
+    replays = review_replay_days(kept)
     shared = {}
     groups = {}
     for path, entry in kept.items():
@@ -711,9 +886,11 @@ def summarize(entries, book, ranges):
                 shared[path] = seen
     per_file = {}
     for path in sorted(kept):
-        drop = copied_prefix(path, kept)
+        drop = copied_prefix(path, kept, replays)
         per_file[path] = file_days(kept[path]["events"][drop:], book, shared.get(path))
 
+    today_key = ranges.today.isoformat()
+    pending_by_path = {}
     accounts = {False: ({}, {}), True: ({}, {})}   # Reserve? → (按天, 按天会话)
     hours = {False: {}, True: {}}
     sources = {False: {}, True: {}}   # Reserve? → {会话: {日期: 这个会话当天的贡献}}
@@ -735,18 +912,39 @@ def summarize(entries, book, ranges):
                     bucket[hour] += amount
                 snapshot = sources[reserve].setdefault(identity, {})
                 snapshot[day_key] = _source_day(snapshot.get(day_key), part, day["_hours"][reserve])
+                if day_key == today_key:
+                    pending_by_path.setdefault(path, {}).setdefault(day_key, {})[
+                        "codex_reserve" if reserve else "codex"
+                    ] = dict(part, hours=list(day["_hours"][reserve]))
+                    if not reserve:
+                        pending_by_path[path][day_key].setdefault("models", dict(part["models"]))
                 days, sessions = accounts[reserve]
                 if day_key in days:
                     _add_day(days[day_key], part)
                 else:
                     days[day_key] = part
                 sessions.setdefault(day_key, set()).add(identity)
+        # 若自动审查子线程某天只有被剔除的那条继承快照，且账本旧记录正好等于它，显式清零
+        replay_day = replays.get(path)
+        active_ledger = ledger.active()
+        if replay_day and replay_day not in sources[False].get(identity, {}) and active_ledger is not None:
+            stored_day = active_ledger.stored_days("codex").get(replay_day) or {}
+            old_source = (stored_day.get("_sources") or {}).get(ledger.source_id(identity)) or {}
+            first_event = entry["events"][0] if entry.get("events") else None
+            if (first_event and set(old_source.get("models") or ()) == {"codex-auto-review"}
+                    and [old_source.get(k, 0) for k in ("in", "cached", "out", "reason")] == list(first_event[USAGE])):
+                sources[False].setdefault(identity, {})[replay_day] = {
+                    "_accounting_version": ledger.CODEX_ACCOUNTING_VERSION,
+                    "_ledger_version": ledger.CODEX_ACCOUNTING_VERSION,
+                }
     for reserve in (False, True):
         for day_key, day in accounts[reserve][0].items():
             day["hours"] = hours[reserve][day_key]
             day["model_hours"] = {}
 
     _migrate_mixed_ledger(sources[False], sources[True])
+    if removed and pending_day:
+        _recover_pending_day(removed, pending_day, set(groups), sources[False], sources[True])
     merged = {False: ledger.reconcile("codex", accounts[False][0], sources[False]),
               True: ledger.reconcile("codex_reserve", accounts[True][0], sources[True])}
 
@@ -762,7 +960,9 @@ def summarize(entries, book, ranges):
         result["reserve_days" if reserve else "days"] = _shared.public_days(days)
     result["project_usage_days"] = project_usage
     result["_quota_inputs"] = quota_inputs(entries, merged)
-    return result
+    if removed is None:
+        return result
+    return result, pending_by_path
 
 
 def _source_day(previous, part, hours):
@@ -837,15 +1037,27 @@ def quota_inputs(entries, merged):
     days：主账 / Reserve 与账本合并后逐日的 in（含缓存）、out 和 24 小时分布（日志被清理的天靠账本）。
     """
     latest = {}
+    all_entries = []
     for entry in entries.values():
-        for slot, kept in (entry["state"].get("limits") or {}).items():
+        state = entry.get("state") or {}
+        limits_map = state.get("limits") or {}
+        codex_slot = limits_map.get("codex")
+        if isinstance(codex_slot, (list, tuple)) and len(codex_slot) == 2 and codex_slot[1]:
+            all_entries.append({
+                "limits": codex_slot[1],
+                "limits_ts": codex_slot[0],
+                "week_since": state.get("week_since") or codex_slot[0],
+                "five_since": state.get("five_since") or codex_slot[0],
+                "plan": codex_slot[1].get("plan_type") if isinstance(codex_slot[1], dict) else None,
+            })
+        for slot, kept in limits_map.items():
             if kept and (slot not in latest or kept[0] > latest[slot][0]):
                 latest[slot] = kept
     days = {}
     for reserve, name in ((False, "main"), (True, "reserve")):
         days[name] = {day_key: {key: day[key] for key in ("in", "out", "hours") if key in day}
                       for day_key, day in merged[reserve].items() if isinstance(day, dict)}
-    return {"limits": latest, "days": days}
+    return {"limits": latest, "days": days, "entries": all_entries}
 
 
 def format_range(bucket, book):

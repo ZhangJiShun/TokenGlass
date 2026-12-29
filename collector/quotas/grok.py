@@ -25,7 +25,7 @@ FAILURE_BACKOFF = 300          # 同一令牌失败后 5 分钟内不再敲接�
 EXPIRY_SKEW = 60               # 令牌离过期不足 1 分钟也当过期
 BILLING_MAX_BYTES = 1024 * 1024
 LOG_TAIL_BYTES = 2 * 1024 * 1024
-CLI_TIMEOUT = 7
+CLI_TIMEOUT = 15               # macOS 桌面 CLI 偶有超过 10 秒才返回
 CLI_MAX_BYTES = 32 * 1024
 CLI_PROVIDER = "grok_cli"      # CLI 读数存在供应商额度缓存里的名字
 _CLI_ENV_KEYS = ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "SYSTEMROOT", "WINDIR",
@@ -231,7 +231,7 @@ def _cli_marker(executable, auth_stamp):
 
 
 def _from_cli(ctx, home, now):
-    """跑 `grok usage --json`；5 分钟内问过就不再跑，没跑成时用 1 小时内、还没过重置时刻的读数。"""
+    """跑 `grok usage --json`；未安装或无 auth.json 返回 None，已配置但超时/失败/冷却返回缓存或 {}。"""
     candidates = (os.path.join(home, "bin", "grok"), os.path.join(paths.home(), ".grok", "bin", "grok"))
     executable = next((path for path in candidates if os.path.isfile(path) and os.access(path, os.X_OK)), None)
     auth_path = os.path.join(home, "auth.json")
@@ -246,7 +246,7 @@ def _from_cli(ctx, home, now):
     if kept and (common.epoch(kept.get("reset")) or 0) <= now:
         kept = None
     if common.recent_attempt(CLI_PROVIDER, marker, LIVE_TTL, now):
-        return kept
+        return kept if kept is not None else {}
     common.save_attempt(CLI_PROVIDER, marker, now)
     env = {key: ctx.env[key] for key in _CLI_ENV_KEYS if key in ctx.env}
     env.update(PATH=os.defpath, GROK_HOME=home, NO_COLOR="1")
@@ -254,17 +254,17 @@ def _from_cli(ctx, home, now):
         done = ctx.run([executable, "usage", "--json"], timeout=CLI_TIMEOUT, env=env, cwd=home,
                        max_output=CLI_MAX_BYTES)
         if done.returncode != 0 or len(done.stdout or b"") > CLI_MAX_BYTES:
-            return kept
+            return kept if kept is not None else {}
         data = json.loads(done.stdout or b"")
     except (OSError, ValueError, subprocess.TimeoutExpired):
-        return kept
+        return kept if kept is not None else {}
     if not isinstance(data, dict) or data.get("status") != "ok":
-        return kept
+        return kept if kept is not None else {}
     used = common.number(data.get("usedPercent"))
     reset = common.epoch(data.get("resetsAt"))
     window = {"weekly": "week", "monthly": "month"}.get(str(data.get("period")))
     if used is None or not 0 <= used <= 100 or not reset or reset <= now or not window:
-        return kept
+        return kept if kept is not None else {}
     plan = data.get("plan")
     quota = {"available": True, "pct": used, "reset": reset, "window": window,
              "plan": plan if isinstance(plan, str) and 0 < len(plan) <= 80 and plan.isprintable() else None,
@@ -294,10 +294,11 @@ def _token(home, now):
     return None, False
 
 
-def _live(ctx, home):
+def _live(ctx, home, *, has_log=False):
     now = ctx.now()
     cli = _from_cli(ctx, home, int(now))
-    if cli and not cli.get("stale"):
+    cli_configured = cli is not None
+    if cli and cli.get("pct") is not None and not cli.get("stale"):
         return cli
     token, expired = _token(home, now)
     identity = hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None
@@ -309,12 +310,14 @@ def _live(ctx, home):
     current = saved_for_token(LIVE_TTL, common.EXHAUSTED_RECHECK)
     if current and current.get("source") == "live" and not current.get("stale"):
         return current
-    backup = cli or saved_for_token(LIVE_FALLBACK_TTL)
+    backup = (cli if cli and cli.get("pct") is not None else None) or saved_for_token(LIVE_FALLBACK_TTL)
     fallback = dict(backup, stale=True) if backup else None
     if not token:
         return fallback
     if expired:
-        # 过期令牌只会换来 401，不白敲接口
+        # CLI 已配置但本次超时/冷却时，不拿旧账单令牌的过期状态误报「登录已过期」
+        if cli_configured:
+            return fallback
         return fallback or {"auth_expired": True}
     if _failed_recently(identity, now):
         return fallback
@@ -324,6 +327,8 @@ def _live(ctx, home):
                                                      "Authorization": f"Bearer {token}"},
                                timeout=3, max_bytes=BILLING_MAX_BYTES)
         if response.status == 401:
+            if cli_configured and has_log:
+                return fallback
             return fallback or {"auth_expired": True}
         body = response.body or b""
         if not 200 <= response.status < 300 or len(body) > BILLING_MAX_BYTES:
@@ -353,7 +358,7 @@ def fetch(ctx):
     from_log = _from_log(home, now)
     auth_expired = False
     if _live_enabled(ctx):
-        live = _live(ctx, home)
+        live = _live(ctx, home, has_log=bool(from_log))
         if live and live.get("pct") is not None and (
                 not live.get("stale") or not from_log or from_log.get("stale")):
             return live

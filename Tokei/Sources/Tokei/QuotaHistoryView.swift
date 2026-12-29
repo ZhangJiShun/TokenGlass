@@ -517,8 +517,10 @@ struct QuotaCycleSection: View {
                     .shrinksToFit(0.7)
             }
             if cycle.usageScope == "local" {
-                let scopeNote = L("Antigravity 的 Token 和成本来自本机会话，额度为账号级读数。")
-                Text(scopeNote).ink(9, Theme.tTertiary)
+                let scopeNote = cycle.inferredRefill == true
+                    ? L("额度提前回升，约从 %@ 起算本机用量。额度为账号级读数。", Fmt.resetStamp(cycle.start))
+                    : L("Antigravity 的 Token 和成本来自本机会话，额度为账号级读数。")
+                Text(scopeNote).ink(9, Theme.tTertiary).wrapsLines()
             }
         }
     }

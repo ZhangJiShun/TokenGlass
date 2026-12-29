@@ -22,6 +22,38 @@ _CONTEXT_SUFFIX = re.compile(r"\[\d+[km]\]$", re.IGNORECASE)
 _VERSION_LINE = re.compile(r"^(.*?)(\d+)(?:\.(\d+))?((?:-[a-z][a-z0-9.]*)*)$")
 # preview / latest / 日期这类后缀不算档位
 _UNSTABLE_TAIL = re.compile(r"(?:-(?:preview|latest|exp|\d{8}|\d{4}-\d{2}-\d{2}|\d{4}))+$")
+# 部分网关把 DeepSeek Flash 版本号的小数点写成横杠（如 deepseek-v4-1-flash）
+_DEEPSEEK_FLASH_RE = re.compile(
+    r"deepseek-v(\d{1,2})(?:[.-](\d{1,2}))?-flash(-\d{4}|-\d{8}|-\d{4}-\d{2}-\d{2})?"
+)
+
+
+def deepseek_flash_name(normalized):
+    """规范化名若是带版本号的 DeepSeek Flash（含横杠小数点别名），统一成点号写法；否则 None。"""
+    if not normalized or "deepseek-v" not in normalized:
+        return None
+    match = _DEEPSEEK_FLASH_RE.fullmatch(normalized.rsplit("/", 1)[-1].lower())
+    if not match:
+        return None
+    major, minor, tail = match.groups()
+    version = f"{major}.{minor}" if minor else major
+    return f"deepseek-v{version}-flash{tail or ''}"
+
+
+def antigravity_variant_model(normalized):
+    """Gemini 实验变体（-control / -trial / 单字母后缀）借用对应基准模型价格；精确条目优先。"""
+    if not normalized or not normalized.startswith("google/gemini-"):
+        return None
+    base = re.sub(r"-(?:control|trial|[a-z])$", "", normalized)
+    if base == "google/gemini-4-helium":
+        return "google/gemini-helium"
+    if base == normalized:
+        return None
+    effort = _effort_aliases()
+    known = set(data.ANTIGRAVITY_ROLE_MODELS.values()) | set(effort.values()) | {"google/gemini-helium"}
+    if base in known:
+        return base
+    return effort.get(base.split("/", 1)[1])
 
 RESERVE_MODEL = "gpt-reserve"
 RESERVE_PRICE_MODEL = "openai/gpt-5.6-luna"
@@ -130,7 +162,7 @@ class PriceBook:
     def _merge_overrides(self):
         models = {model: dict(price) for model, price in data.BUILTIN_PRICE_FIXES.items()}
         effort = _effort_aliases()
-        antigravity_models = set(data.ANTIGRAVITY_ROLE_MODELS.values()) | set(effort.values())
+        antigravity_models = set(data.ANTIGRAVITY_ROLE_MODELS.values()) | set(effort.values()) | {"google/gemini-helium"}
         if self.catalog_updated[:10] < data.ANTIGRAVITY_PRICES_VERIFIED_ON:
             models.update({model: dict(data.BASE_PRICES[model]) for model in antigravity_models})
         for model, changes in data.SCHEDULED_PRICE_CHANGES.items():
@@ -227,14 +259,34 @@ class PriceBook:
 
     def alias(self, model):
         value = (model or "").strip()
-        return (self.aliases.get(value) or self.aliases.get(value.lower())
-                or self.aliases.get(self.normalize(value)))
+        explicit = self.aliases.get(value) or self.aliases.get(value.lower())
+        if explicit:
+            return explicit
+        normalized = self.normalize(value)
+        mapped = self.aliases.get(normalized)
+        if mapped:
+            return mapped
+        if normalized and not self.in_catalog(normalized):
+            return antigravity_variant_model(normalized)
+        return None
+
+    def _has_deepseek_flash(self):
+        return any(
+            provider == "deepseek" and tier == "-flash"
+            for entries in self._catalog_index()["lines"].values()
+            for provider, _version, tier, _stable, _model_id in entries
+        )
 
     def _predecessor(self, normalized):
         """价格表里没有这个型号时，沿用同一版本线上不高于它的最近版本。"""
         if not normalized:
             return None
         provider, _, name = normalized.lower().rpartition("/")
+        flash = deepseek_flash_name(normalized)
+        if flash:
+            provider, name = "deepseek", flash
+            if self.in_catalog("deepseek/" + name):
+                return "deepseek/" + name
         line = _version_line(name)
         if not line:
             return None
@@ -243,7 +295,9 @@ class PriceBook:
                             if c[1] <= version and (not provider or c[0] == provider))
         if not provider and len({c[0] for c in candidates}) > 1:
             return None
-        for wanted in dict.fromkeys((tier, "")):
+        # 目录里有 DeepSeek Flash 条目时，Flash 别名绝不回退到无后缀的 Pro 档
+        tiers = (tier,) if (flash and self._has_deepseek_flash()) else dict.fromkeys((tier, ""))
+        for wanted in tiers:
             same_tier = [c for c in candidates if c[2] == wanted]
             if same_tier:
                 return max(same_tier, key=lambda c: (c[1], c[3]))[4]
@@ -275,8 +329,12 @@ class PriceBook:
         normalized = self.normalize(model)
         if self.in_catalog(normalized):
             return normalized
-        return (self._predecessor(normalized) or self._keyword_fallback(raw)
-                or data.DEFAULT_FALLBACK)
+        predecessor = self._predecessor(normalized)
+        if predecessor:
+            return predecessor
+        if deepseek_flash_name(normalized) and self._has_deepseek_flash():
+            return None
+        return self._keyword_fallback(raw) or data.DEFAULT_FALLBACK
 
     def known_or_raw(self, model):
         raw = (model or "").strip()
@@ -330,6 +388,8 @@ class PriceBook:
         predecessor = self._predecessor(normalized)
         if predecessor:
             return predecessor
+        if deepseek_flash_name(normalized) and self._has_deepseek_flash():
+            return None
         known = self.known_or_raw(model)
         if self.in_catalog(known):
             return known

@@ -24,6 +24,7 @@ class ToolCache:
         self.path = os.path.join(self.directory, f"{tool}.json")
         self.valid_entry = valid_entry
         self.files = {}
+        self.meta = {}
         self.dirty = False
 
     def load(self):
@@ -40,8 +41,20 @@ class ToolCache:
             # 手改过、或结构变了却没升规则版本的条目丢掉重新解析，不让坏缓存一直报错
             self.files = {path: entry for path, entry in files.items()
                           if isinstance(entry, dict) and (check is None or check(entry))}
+            meta = payload.get("meta")
+            self.meta = dict(meta) if isinstance(meta, dict) else {}
             self.dirty = len(self.files) != len(files)
         return self
+
+    def set_meta(self, key, value):
+        if value is None:
+            if key in self.meta:
+                del self.meta[key]
+                self.dirty = True
+            return
+        if self.meta.get(key) != value:
+            self.meta[key] = value
+            self.dirty = True
 
     def put(self, path, entry):
         self.files[path] = entry
@@ -59,6 +72,8 @@ class ToolCache:
         os.makedirs(self.directory, exist_ok=True)
         self._remove_stale_temps()
         payload = {"format": FORMAT_VERSION, "rules": self.rules_version, "files": self.files}
+        if self.meta:
+            payload["meta"] = self.meta
         fd, temp = tempfile.mkstemp(prefix=f".{self.tool}.", suffix=".tmp", dir=self.directory)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:

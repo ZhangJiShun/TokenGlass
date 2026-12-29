@@ -4,8 +4,8 @@ import os
 from datetime import date
 
 from ..core.models import display_name
-from .daily import (build_daily_costs, cny_breakdown, codex_days, gemini_tokens, ledger_token_sum, muse_tokens,
-                    number, openclaw_tokens, period_cutoff)
+from .daily import (build_daily_costs, cny_breakdown, codex_days, gemini_tokens, ledger_token_sum, merged_days,
+                    muse_tokens, number, openclaw_tokens, period_cutoff)
 from .inputs import token_total
 
 # (工具名, 模型后缀, 记 token 的函数, 记成本, 项目名缺省值)；顺序与旧脚本一致
@@ -126,7 +126,7 @@ def build_wrapped(inputs, period="all"):
     cutoff = period_cutoff(period, inputs.today)
     s = _State(cutoff)
 
-    for day_key, day in inputs.days("claude").items():
+    for day_key, day in merged_days(inputs, "claude").items():
         if not s.keep(day_key):
             continue
         s.add_hours(day_key, day.get("hours"))
@@ -146,7 +146,7 @@ def build_wrapped(inputs, period="all"):
                 s.add_model(f"{display_name(model)} ({suffix})",
                             usage.get("in", 0) + usage.get("cr", 0) + usage.get("out", 0))
 
-    for day_key, day in inputs.days("gemini").items():
+    for day_key, day in merged_days(inputs, "gemini").items():
         if not s.keep(day_key):
             continue
         s.add_day(day_key, gemini_tokens(day), day.get("cost", 0))
@@ -154,7 +154,7 @@ def build_wrapped(inputs, period="all"):
         for model, usage in (day.get("models") or {}).items():
             s.add_model(f"{display_name(model)} (Gemini)", gemini_tokens(usage))
 
-    for day_key, day in inputs.days("grok").items():
+    for day_key, day in merged_days(inputs, "grok").items():
         if not s.keep(day_key):
             continue
         s.add_day(day_key, token_total(day), day.get("cost", 0))
@@ -163,7 +163,7 @@ def build_wrapped(inputs, period="all"):
             s.add_model(f"{display_name(model)} (Grok Build)", token_total(usage))
 
     for tool, suffix, counter, with_cost, fallback in _PLAIN:
-        for day_key, day in inputs.days(tool).items():
+        for day_key, day in merged_days(inputs, tool).items():
             if not s.keep(day_key):
                 continue
             tokens = counter(day)
@@ -174,12 +174,13 @@ def build_wrapped(inputs, period="all"):
                 s.add_model(f"{display_name(model)} ({suffix})", counter(usage))
 
     for tool, label in _QODER:
-        for day_key, day in inputs.days(tool).items():
+        for day_key, day in merged_days(inputs, tool).items():
             if not s.keep(day_key):
                 continue
             if tool in ("qoderwork", "qoder"):
                 tokens = day.get("in", 0) + day.get("out", 0)
-                names = {tool: display_name(inputs.tools[tool].get("model") or label) + f" ({label})"}
+                model_label = (inputs.tools.get(tool) or {}).get("model") or label
+                names = {tool: display_name(model_label) + f" ({label})"}
                 models = names
             else:
                 tokens = token_total(day)

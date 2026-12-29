@@ -528,13 +528,77 @@ def antigravity_readings(payload, now, *, allow_cached=False):
     return readings
 
 
+def _observe_antigravity_week(state, stamp, used, *, minute_history=False):
+    """检测重置时刻未变时的周额度提前回升；要求连续读数印证，单次零值不切段。"""
+    last = state.get("at", 0)
+    if stamp <= last:
+        return
+    pending = state.get("pending")
+    if pending:
+        elapsed = stamp - pending["at"]
+        if elapsed > 3 * FALLBACK_TTL // 12 or used > 5:
+            # 超过 15 分钟或回升后又大幅升高，放弃此次待确认回升
+            state.pop("pending", None)
+        elif elapsed >= 60 and (not minute_history or used != pending["used"] or elapsed > 300):
+            state.setdefault("cuts", []).append([pending["at"], state["peak"]])
+            state["peak"] = pending["used"]
+            state.pop("pending", None)
+    elif last and stamp - last <= 3 * 300 and used <= 2 and state.get("used", 0) - used >= 10:
+        state["pending"] = {"at": stamp, "used": used}
+    state.update(at=stamp, used=used, peak=max(used, state.get("peak", 0)))
+
+
+def _antigravity_week_history(points, key, start, stop):
+    """从分钟历史里提取同一账号/额度池的已用百分比序列 [(时间戳, 已用%)]。"""
+    samples = {}
+    for point in points:
+        if not isinstance(point, dict):
+            continue
+        stamp, readings = point.get("timestamp"), point.get("antigravityRemaining")
+        if (type(stamp) not in (int, float) or not start <= stamp < stop
+                or not isinstance(readings, dict)):
+            continue
+        remaining = readings.get(key)
+        if type(remaining) in (int, float) and math.isfinite(remaining) and 0 <= remaining <= 100:
+            samples[int(stamp)] = 100.0 - float(remaining)
+    return sorted(samples.items())
+
+
 def record_antigravity_readings(anchors, payload, now):
-    """服务方可能把同一份读数给好几次刷新，用它的获取时间保住竞争观测的先后。"""
-    updated = ((payload or {}).get("antigravity") or {}).get("updated")
+    """服务方可能把同一份读数给好几次刷新，用它的获取时间保住竞争观测的先后，并跟踪提前回升。"""
+    quota = (payload or {}).get("antigravity") or {}
+    updated = quota.get("updated")
     observed = updated if type(updated) is int and 0 < updated <= now else now
+    scope = quota.get("account_id") if quota.get("account") is not None else ""
+    scoped = bool(quota.get("account") and isinstance(scope, str) and re.fullmatch(r"[0-9a-f]{64}", scope))
+    fresh_sample = (updated is None or (type(updated) is int and updated == observed
+                                        and now - observed <= 300 + JITTER))
     dirty = False
+    history_points = None
     for key, (used, reset) in antigravity_readings(payload, now).items():
         dirty |= cycles_mod.record_anchor(anchors, key, reset, used, observed, window="week")
+        if not fresh_sample or (quota.get("account") is not None and not scoped):
+            continue
+        row = next((r for r in anchors.get(key, ()) if r.get("window", "week") == "week"
+                    and abs(int(r.get("reset", 0)) - reset) <= JITTER), None)
+        if row is None or observed < row.get("last_seen", 0):
+            continue
+        state = row.get("_refill")
+        if not isinstance(state, dict) or state.get("scope") != scope:
+            state = {"scope": scope}
+            if "_refill" not in row and row.get("first_seen", observed) < observed:
+                if history_points is None:
+                    history_points = cycles_mod.load_history_points()
+                history_key = f"{scope}:{key}" if scope else key
+                start = max(int(row["first_seen"]), cycles_mod.cycle_start(int(row["reset"]), "week"))
+                for ts, value in _antigravity_week_history(history_points, history_key, start, observed):
+                    _observe_antigravity_week(state, ts, value, minute_history=True)
+            row["_refill"] = state
+        if observed > state.get("at", 0):
+            _observe_antigravity_week(state, observed, used, minute_history=updated is None)
+            if not state.get("cuts"):
+                state["peak"] = max(state.get("peak", 0), float(row.get("max_used", 0)))
+            dirty = True
     return dirty
 
 
@@ -570,13 +634,18 @@ def remember_antigravity_usage(entries, now):
         for sid, (rank, entry) in selected.items():
             source = hashlib.sha256(sid.encode()).hexdigest()[:32]
             signature = str(entry.get("sig") or "")
+            checked = any(isinstance(e, dict) and e.get("rkeys") for e in (entry.get("events") or []))
+            stored_sig = f"resp:{signature}" if (signature and checked) else signature
             previous = state["sources"].get(source)
             previous_signature = previous.get("sig") if isinstance(previous, dict) else previous
-            if signature and previous_signature == signature:
+            if stored_sig and previous_signature == stored_sig:
                 continue
             previous_rank = ((str(previous.get("updated") or ""), int(previous.get("mtime", 0)))
                              if isinstance(previous, dict) else None)
             newer = previous_rank is None or rank >= previous_rank
+            # 升级到响应 ID 去重时，清掉同一会话旧版按 db:idx:index 留下的键，避免双算
+            upgrading = bool(checked and not str(previous_signature or "").startswith("resp:"))
+            legacy_keys = set()
             for event in entry.get("events") or []:
                 if not isinstance(event, dict):
                     continue
@@ -591,13 +660,23 @@ def remember_antigravity_usage(entries, now):
                 stamp = int(moment.timestamp())
                 if not MIN_STAMP <= stamp <= now + 300:
                     continue
-                identity = hashlib.sha256((sid + ":" + str(event["id"])).encode()).hexdigest()[:32]
+                rkeys = event.get("rkeys") or ()
+                primary_rkey = rkeys[0] if isinstance(rkeys, (list, tuple)) and rkeys and isinstance(rkeys[0], str) else None
+                fallback_id = hashlib.sha256((sid + ":" + str(event["id"])).encode()).hexdigest()[:32]
+                if upgrading and newer and primary_rkey and primary_rkey != fallback_id:
+                    legacy_keys.add(fallback_id)
+                identity = primary_rkey or fallback_id
                 row = [stamp, model, *values]
                 if (identity not in state["events"] or newer) and state["events"].get(identity) != row:
                     state["events"][identity] = row
                     changed = True
-            if signature and newer:
-                state["sources"][source] = {"sig": signature, "updated": rank[0], "mtime": rank[1]}
+            if newer:
+                for old_key in legacy_keys:
+                    if old_key in state["events"]:
+                        del state["events"][old_key]
+                        changed = True
+            if stored_sig and newer:
+                state["sources"][source] = {"sig": stored_sig, "updated": rank[0], "mtime": rank[1]}
                 changed = True
         if changed:
             cutoff = now - (CYCLE_HISTORY + 1) * 7 * 86400
@@ -616,6 +695,30 @@ def remember_antigravity_usage(entries, now):
     except OSError:
         pass
     return state["events"]
+
+
+def _antigravity_week_segments(anchors, key, now, active_reset):
+    """在确认提前回升的时刻切开同一周，保留官方重置终点和前段历史。"""
+    weeks = cycles_mod.anchor_cycles(anchors, key, CYCLE_HISTORY, now, active_reset=active_reset)
+    rows = {int(row["reset"]): row for row in anchors.get(key, ()) if isinstance(row, dict) and row.get("reset")}
+    for start, end, peak, current, window in weeks:
+        reset = start + 7 * 86400
+        row = rows.get(reset)
+        if row is None and current:
+            row = next((r for t, r in rows.items() if abs(t - reset) <= JITTER), None)
+        state = (row or {}).get("_refill") if isinstance((row or {}).get("_refill"), dict) else {}
+        previous = []
+        for cut in state.get("cuts") or ():
+            if not isinstance(cut, (list, tuple)) or len(cut) != 2:
+                continue
+            cut_at, before_peak = cut
+            if type(cut_at) in (int, float) and start < int(cut_at) < end and int(cut_at) <= now:
+                previous.append((start, int(cut_at), before_peak, False, window, True, False))
+                start = int(cut_at)
+        if previous:
+            peak = state.get("peak", peak)
+        yield start, end, peak, current, window, bool(previous), bool(state.get("pending"))
+        yield from reversed(previous)
 
 
 def antigravity_cycles(payload, entries, anchors, now, book, event_cost):
@@ -671,8 +774,8 @@ def antigravity_cycles(payload, entries, anchors, now, book, event_cost):
             if not latest or any(abs(row["reset"] - reading[1]) > JITTER
                                  for row in observed if row.get("last_seen", 0) == latest):
                 reading = None
-        for start, end, peak, current, window in cycles_mod.anchor_cycles(
-                anchors, key, CYCLE_HISTORY, now, active_reset=reading[1] if reading else None):
+        for start, end, peak, current, window, inferred, pending in _antigravity_week_segments(
+                anchors, key, now, reading[1] if reading else None):
             through = min(end, now + 1)
             if start >= through:
                 continue
@@ -685,9 +788,11 @@ def antigravity_cycles(payload, entries, anchors, now, book, event_cost):
             cycle = {"tool": "antigravity", "window": window, "window_id": key, "window_title": title,
                      "start": start, "end": end, "used_pct": used, "tokens": totals[hi] - totals[lo],
                      "cost": round(max(0.0, costs[hi] - costs[lo]), 4),
-                     "devices": {SELF_DEVICE: totals[hi] - totals[lo]}, "approx": not complete,
+                     "devices": {SELF_DEVICE: totals[hi] - totals[lo]}, "approx": inferred or not complete,
                      "current": current, "usage_scope": "local",
-                     "projection_available": matched and cached_at is None}
+                     "projection_available": matched and cached_at is None and not pending}
+            if inferred and current:
+                cycle["inferred_refill"] = True
             if matched and cached_at is not None:
                 cycle["cached_reading_at"] = cached_at
             result.append(cycle)

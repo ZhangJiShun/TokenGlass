@@ -1,8 +1,46 @@
 """时间：解析日志时间戳、换成本地日期，以及“今天 / 本周 / 本月……”这些统计范围。"""
 
-from datetime import date, datetime, timedelta
+from bisect import bisect_left
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 RANGE_KEYS = ("today", "yesterday", "week", "last_week", "month", "year", "all")
+
+
+@lru_cache(maxsize=32)
+def _zone_for(name, offset):
+    """优先使用 IANA 时区库（准确处理历史夏令时），不可用时退回记录的固定 UTC 偏移。"""
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        return timezone(timedelta(seconds=int(offset)))
+
+
+def usage_local_time(epoch_seconds, past=None):
+    """按入账当时的时区把 Unix 秒转成带时区的本地 datetime；无历史记录时按当前系统时区。"""
+    if past is None:
+        from . import ledger
+        past = ledger.usage_calendar_past()
+    if past and epoch_seconds <= past[-1][0]:
+        ends = [row[0] for row in past]
+        index = bisect_left(ends, epoch_seconds)
+        if index < len(past):
+            _end, name, offset = past[index]
+            return datetime.fromtimestamp(epoch_seconds, _zone_for(name, offset))
+    return datetime.fromtimestamp(epoch_seconds).astimezone()
+
+
+def usage_local_day_hour(text, past=None):
+    """时间字符串 → 按历史时区时间线换算的 (本地日期 'YYYY-MM-DD', 小时)；解析不了返回 None。"""
+    parsed = parse_timestamp(text) if isinstance(text, str) else None
+    if parsed is None:
+        return None
+    try:
+        local = usage_local_time(parsed.timestamp(), past=past)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return local.date().isoformat(), local.hour
 
 
 def parse_timestamp(text):
@@ -19,14 +57,9 @@ def epoch(text):
 
 
 def local_day(text):
-    """时间字符串 → 本地日期 'YYYY-MM-DD'；解析不了返回 None。"""
-    parsed = parse_timestamp(text) if isinstance(text, str) else None
-    if parsed is None:
-        return None
-    try:
-        return parsed.astimezone().date().isoformat()
-    except (ValueError, OverflowError, OSError):
-        return None
+    """时间字符串 → 本地日期 'YYYY-MM-DD'（跨时区时沿用入账当时的时区）；解析不了返回 None。"""
+    located = usage_local_day_hour(text)
+    return located[0] if located is not None else None
 
 
 class Ranges:

@@ -58,6 +58,18 @@ struct ResetFeed: Codable {
         /// Confirmed, or long past its estimate. Everything else is still waiting to land.
         var hasLanded: Bool { isConfirmed || (presentation?.status ?? status) == "likely_completed" }
 
+        /// 已确认事件的时间戳：优先确认帖时间，其次窗口结束/开始，最后按 UTC+8 的发生日期兜底。
+        var landedTimestamp: Date? {
+            if let confirmedAt { return confirmedAt }
+            if let end = window?.through ?? window?.from { return end }
+            if let occurredOn {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime]
+                return formatter.date(from: "\(occurredOn)T00:00:00+08:00")
+            }
+            return nil
+        }
+
         /// 时间类型（2026-12-02 v6）：准点型按「约几点」倒计时；截止型只知道「某时之前」，不倒计时、不算「重置中」。
         enum Timing: Equatable { case point, deadline }
 
@@ -111,7 +123,13 @@ struct ResetFeed: Codable {
             switch presentation?.status ?? status {
             case "likely_completed": return .likely
             case "expired_unconfirmed": return .overdue
-            case "in_progress": return .inProgress
+            case "in_progress":
+                if timing == .deadline, let end = window?.through {
+                    return now < end ? .deadline(end) : .overdue
+                }
+                if let end = window?.through, now >= end { return .overdue }
+                if window?.through == nil, let start = window?.from, now >= start { return .overdue }
+                return .inProgress
             case "announced":
                 guard let window else { return .awaitingTime }
                 if timing == .deadline, let end = window.through {
@@ -130,7 +148,16 @@ struct ResetFeed: Codable {
     /// Newest event still waiting to land; never invented from history.
     /// `expired_unconfirmed` means AIHOT gave up on it, so it no longer counts as pending.
     var current: Event? {
-        events.first { !$0.hasLanded && ($0.presentation?.status ?? $0.status) != "expired_unconfirmed" }
+        let latestConfirmed = events.filter(\.isConfirmed).compactMap(\.landedTimestamp).max()
+        return events.first { event in
+            guard !event.hasLanded, (event.presentation?.status ?? event.status) != "expired_unconfirmed" else {
+                return false
+            }
+            if let latestConfirmed, let end = event.window?.through ?? event.window?.from, end < latestConfirmed {
+                return false
+            }
+            return true
+        }
     }
     /// Newest event that has landed (confirmed or likely completed).
     var lastLanded: Event? { events.first { $0.hasLanded } }

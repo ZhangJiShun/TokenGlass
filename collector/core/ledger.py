@@ -30,7 +30,7 @@ _REASON_IN_OUT = ("codex", "codex_reserve", "openclaw", "musecode")
 
 # 写入 _accounting_version 的口径版本：来源快照的版本不低于它，就以本轮为准（可以变小）
 CODEX_ACCOUNTING_VERSION = 7
-CLAUDE_ACCOUNTING_VERSION = 2
+CLAUDE_ACCOUNTING_VERSION = 4
 
 SOURCES_RETAIN_DAYS = 45          # 更老的天只留合计，不留逐来源明细
 TODAY_FLUSH_INTERVAL = 600        # 只有今天变了时，距上次落盘不到这么久先不写
@@ -132,6 +132,47 @@ def _record(value):
                 _bad("Invalid ledger identifiers")
 
 
+def _valid_usage_calendar(value):
+    """校验本机可选的时区变更时间线 `_usage_calendar`，坏数据直接忽略不影响账本本体。"""
+    def _valid_entry(end, name, offset):
+        return (type(end) in (int, float) and not isinstance(end, bool)
+                and math.isfinite(end) and 0 < end < 253402300800
+                and isinstance(name, str) and 0 < len(name) <= 255
+                and type(offset) is int and not isinstance(offset, bool)
+                and -86400 < offset < 86400)
+
+    if not isinstance(value, dict) or not isinstance(value.get("past"), list):
+        return False
+    previous_end = 0.0
+    for row in value["past"]:
+        if not isinstance(row, list) or len(row) != 3:
+            return False
+        if not _valid_entry(row[0], row[1], row[2]) or row[0] < previous_end:
+            return False
+        previous_end = float(row[0])
+    return (_valid_entry(value.get("through"), value.get("zone"), value.get("offset"))
+            and value["through"] >= previous_end)
+
+
+def _detect_local_zone_name():
+    """优先取 IANA 时区名（TZ 或 /etc/localtime 软链），退回 time.tzname。"""
+    env_tz = os.environ.get("TZ", "").strip().lstrip(":")
+    if env_tz and ("/" in env_tz or env_tz in ("UTC", "GMT")):
+        return env_tz
+    try:
+        target = os.path.realpath("/etc/localtime")
+        if "/zoneinfo/" in target:
+            name = target.split("/zoneinfo/", 1)[1].strip("/")
+            if name:
+                return name
+    except OSError:
+        pass
+    try:
+        return time.tzname[time.localtime().tm_isdst > 0] or "UTC"
+    except Exception:
+        return "UTC"
+
+
 def validate(ledger):
     """通过返回原对象；不认识的版本、结构、数值、日期都抛 LedgerReadError。"""
     if not isinstance(ledger, dict) or type(ledger.get("v")) is not int or ledger["v"] != VERSION:
@@ -144,6 +185,8 @@ def validate(ledger):
             _integral(value)
     if "_restore_generation" in ledger and not isinstance(ledger["_restore_generation"], str):
         _bad("Invalid restore generation")
+    if "_usage_calendar" in ledger and not _valid_usage_calendar(ledger["_usage_calendar"]):
+        _bad("Invalid usage calendar")
     for days in tools.values():
         if not isinstance(days, dict):
             _bad("Invalid ledger days")
@@ -167,7 +210,10 @@ def _no_duplicate_keys(pairs):
 
 
 def parse(text):
-    return validate(json.loads(text, object_pairs_hook=_no_duplicate_keys))
+    raw = json.loads(text, object_pairs_hook=_no_duplicate_keys)
+    if isinstance(raw, dict) and "_usage_calendar" in raw and not _valid_usage_calendar(raw["_usage_calendar"]):
+        raw.pop("_usage_calendar", None)
+    return validate(raw)
 
 
 # ---------------------------------------------------------------- 日记录的合并运算
@@ -480,6 +526,7 @@ class Ledger:
             with open(os.path.join(os.path.expanduser(sync_dir), f"{device}.json"), encoding="utf-8") as handle:
                 backup = json.load(handle).get("_ledger")
             if isinstance(backup, dict) and backup.get("tools"):
+                backup.pop("_usage_calendar", None)
                 return validate(backup)
         except Exception:
             pass
@@ -538,6 +585,47 @@ class Ledger:
 
     def stored_days(self, tool):
         return self._loaded().get("tools", {}).get(tool) or {}
+
+    def observe_usage_zone(self, now=None, zone_name=None, offset_seconds=None):
+        """记录本机时区变化时间线，使跨时区冷重扫旧日志仍按发生当时的本地日期归账。
+
+        只有第一次建立或时区发生变化时才标脏；平常扫描仅在内存推进 `through`。"""
+        from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+        data = self._loaded()
+        stamp = float(self._now() if now is None else now)
+        if not math.isfinite(stamp) or not 0 < stamp < 253402300800:
+            return
+        name = (zone_name or _detect_local_zone_name()).strip()[:255] or "UTC"
+        if offset_seconds is None:
+            delta = _dt.fromtimestamp(stamp).astimezone().utcoffset()
+            offset = int(delta.total_seconds()) if delta is not None else 0
+        else:
+            offset = int(offset_seconds)
+        if not -86400 < offset < 86400:
+            offset = 0
+        if name == "UTC" and offset:
+            name = _tz(_td(seconds=offset)).tzname(None) or "UTC"
+        calendar = data.get("_usage_calendar")
+        if not _valid_usage_calendar(calendar) or calendar["zone"] != name:
+            past = list(calendar["past"]) if _valid_usage_calendar(calendar) else []
+            if _valid_usage_calendar(calendar):
+                past.append([calendar["through"], calendar["zone"], calendar["offset"]])
+                stamp = max(stamp, float(calendar["through"]))
+            data["_usage_calendar"] = {
+                "zone": name,
+                "offset": offset,
+                "past": past,
+                "through": stamp,
+            }
+            self.mark_dirty()
+            return
+        calendar["through"] = max(stamp, float(calendar["through"]))
+
+    def usage_calendar_past(self):
+        calendar = (self.data or {}).get("_usage_calendar")
+        if _valid_usage_calendar(calendar):
+            return tuple(tuple(row) for row in calendar["past"])
+        return ()
 
     # ---- 对账
 
@@ -650,6 +738,13 @@ class Ledger:
             if fresh.get("_restore_generation") != memo.get("_restore_generation"):
                 self.data, self.dirty = fresh, False
                 return None      # 用户确认过的恢复优先于这一轮扫描手里的旧内存
+            memo_calendar = memo.get("_usage_calendar")
+            fresh_calendar = fresh.get("_usage_calendar")
+            if _valid_usage_calendar(memo_calendar) and (
+                not _valid_usage_calendar(fresh_calendar)
+                or memo_calendar["through"] >= fresh_calendar["through"]
+            ):
+                fresh["_usage_calendar"] = copy.deepcopy(memo_calendar)
             for key, tool in _schema_keys():
                 mine = int(memo.get(key, 0) or 0)
                 if mine > int(fresh.get(key, 0) or 0):
@@ -816,3 +911,16 @@ def reconcile(tool, live_days, source_days=None):
     if _active is None:
         return live_days
     return _active.reconcile(tool, live_days, source_days)
+
+
+def usage_calendar_past():
+    """当前激活账本记录的历史时区片段 [(截止时间戳, 时区名, UTC偏移秒), ...]。"""
+    if _active is None:
+        return ()
+    return _active.usage_calendar_past()
+
+
+def observe_usage_zone():
+    """如果当前有激活账本，则记录一次本地时区观测。"""
+    if _active is not None:
+        _active.observe_usage_zone()

@@ -2,6 +2,7 @@
 
 from datetime import timedelta
 
+from ..core.ledger import record_version
 from ..core.models import display_name
 from .inputs import LEDGER_NAMES, LEDGER_TOKEN_FIELDS, TOKEN_FIELDS, token_total
 
@@ -72,15 +73,70 @@ def ledger_token_sum(day, tool=None):
     return total
 
 
-def codex_days(inputs, reserve=False):
-    """Codex 主账 / Reserve 的逐日表：账本里更完整的那天取账本。"""
-    live = dict(inputs.days("codex", "reserve_days" if reserve else "days"))
-    for day_key, kept in inputs.ledger("codex_reserve" if reserve else "codex").items():
+def _has_ledger_activity(day, ledger_key):
+    return (ledger_token_sum(day, ledger_key) > 0
+            or number(day.get("cost"), 0.0) > 0
+            or number(day.get("cost_cny"), 0.0) > 0
+            or number(day.get("credits"), 0.0) > 0)
+
+
+def _sanitize_ledger_day(kept, live=None):
+    day = dict(kept)
+    if not isinstance(day.get("projects"), dict):
+        day.pop("projects", None)
+    if isinstance(live, dict):
+        if isinstance(live.get("projects"), dict) and not isinstance(day.get("projects"), dict):
+            day["projects"] = live["projects"]
+        if not day.get("models") and isinstance(live.get("models"), dict) and live["models"]:
+            day["models"] = live["models"]
+        if not isinstance(day.get("hours"), list) and isinstance(live.get("hours"), list):
+            day["hours"] = live["hours"]
+    return day
+
+
+def _ledger_day_preferred(kept, live, ledger_key):
+    kept_ver, live_ver = record_version(kept), record_version(live)
+    if ledger_key == "opencode" and ledger_token_sum(kept, ledger_key) > ledger_token_sum(live, ledger_key):
+        return True
+    if kept_ver != live_ver:
+        return kept_ver > live_ver
+    kept_total, live_total = ledger_day_total(kept), ledger_day_total(live)
+    if kept_total != live_total:
+        return kept_total > live_total
+    return number(kept.get("cost"), 0.0) > number(live.get("cost"), 0.0)
+
+
+def merged_days(inputs, tool, key="days", ledger_name=None):
+    """逐日合并实时与账本：日志被清理后保留模型、分项 token 与 24h 时段；保留实时项目排行与更高口径版本。"""
+    live = dict(inputs.days(tool, key))
+    lkey = ledger_name or LEDGER_NAMES.get(tool, tool)
+    for day_key, kept in inputs.ledger(lkey).items():
         if not isinstance(kept, dict):
             continue
-        if day_key not in live or ledger_day_total(kept) >= ledger_day_total(live[day_key]):
-            live[day_key] = kept
+        cur = live.get(day_key)
+        if not isinstance(cur, dict):
+            if _has_ledger_activity(kept, lkey):
+                live[day_key] = _sanitize_ledger_day(kept)
+            continue
+        if _ledger_day_preferred(kept, cur, lkey):
+            live[day_key] = _sanitize_ledger_day(kept, cur)
+            continue
+        patched = None
+        if not cur.get("models") and isinstance(kept.get("models"), dict) and kept["models"]:
+            patched = dict(cur) if patched is None else patched
+            patched["models"] = kept["models"]
+        if not isinstance(cur.get("hours"), list) and isinstance(kept.get("hours"), list):
+            patched = dict(cur) if patched is None else patched
+            patched["hours"] = kept["hours"]
+        if patched is not None:
+            live[day_key] = patched
     return live
+
+
+def codex_days(inputs, reserve=False):
+    """Codex 主账 / Reserve 的逐日表：账本里更完整的那天取账本。"""
+    return merged_days(inputs, "codex", "reserve_days" if reserve else "days",
+                       "codex_reserve" if reserve else "codex")
 
 
 def cny_breakdown(inputs, cutoff=None):
@@ -186,7 +242,7 @@ def build_daily_costs(inputs, period="all"):
     b = _Builder(inputs, cutoff)
 
     # Claude：四项 token，模型行没有 reason
-    for day_key, day in inputs.days("claude").items():
+    for day_key, day in merged_days(inputs, "claude").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
@@ -212,7 +268,7 @@ def build_daily_costs(inputs, period="all"):
             for model_name, usage in (day.get("models") or {}).items():
                 b.add_model_usage(f"{display_name(model_name)} ({suffix})", tool, usage)
 
-    for day_key, day in inputs.days("gemini").items():
+    for day_key, day in merged_days(inputs, "gemini").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
@@ -227,7 +283,7 @@ def build_daily_costs(inputs, period="all"):
             model["cr"] += cached
             model["reason"] += int(number(usage.get("thoughts")))
 
-    for day_key, day in inputs.days("prime_agent").items():
+    for day_key, day in merged_days(inputs, "prime_agent").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
@@ -238,7 +294,7 @@ def build_daily_costs(inputs, period="all"):
         for model_name, usage in (day.get("models") or {}).items():
             b.add_model_usage(f"{display_name(model_name)} (Prime Agent)", "prime_agent", usage)
 
-    for day_key, day in inputs.days("grok").items():
+    for day_key, day in merged_days(inputs, "grok").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
@@ -252,7 +308,7 @@ def build_daily_costs(inputs, period="all"):
             for field in TOKEN_FIELDS:
                 model[field] += int(number(usage.get(field)))
 
-    for day_key, day in inputs.days("pi").items():
+    for day_key, day in merged_days(inputs, "pi").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
@@ -263,17 +319,17 @@ def build_daily_costs(inputs, period="all"):
         for model_name, usage in (day.get("models") or {}).items():
             b.add_model_usage(f"{display_name(model_name)} (Pi)", "pi", usage)
 
-    b.standard(inputs.days("opencode"), "opencode", "OpenCode")
+    b.standard(merged_days(inputs, "opencode"), "opencode", "OpenCode")
     for tool, suffix in (("zcode", "ZCode"), ("mimocode", "MiMoCode"), ("devin", "Devin"),
                          ("minimax", "MiniMax Code")):
-        b.standard(inputs.days(tool), tool, suffix)
+        b.standard(merged_days(inputs, tool), tool, suffix)
 
-    _prefixed(b, inputs.days("workbuddy"), "workbuddy", "w", "WorkBuddy", False)
-    _prefixed(b, inputs.days("workbuddy_ai"), "workbuddy_ai", "wa", "WorkBuddy Intl.", False)
-    _prefixed(b, inputs.days("codebuddy"), "codebuddy", "cb", "CodeBuddy", False, credits=True)
-    _prefixed(b, inputs.days("deepseek_harness"), "deepseek_harness", "d", "DeepSeek Harness", True)
+    _prefixed(b, merged_days(inputs, "workbuddy"), "workbuddy", "w", "WorkBuddy", False)
+    _prefixed(b, merged_days(inputs, "workbuddy_ai"), "workbuddy_ai", "wa", "WorkBuddy Intl.", False)
+    _prefixed(b, merged_days(inputs, "codebuddy"), "codebuddy", "cb", "CodeBuddy", False, credits=True)
+    _prefixed(b, merged_days(inputs, "deepseek_harness"), "deepseek_harness", "d", "DeepSeek Harness", True)
 
-    for day_key, day in inputs.days("qwencode").items():
+    for day_key, day in merged_days(inputs, "qwencode").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
@@ -284,34 +340,35 @@ def build_daily_costs(inputs, period="all"):
         for model_name, usage in (day.get("models") or {}).items():
             b.add_model_usage(f"{display_name(model_name)} (Qwen Code)", "qwencode", usage)
 
-    b.standard(inputs.days("kimicode"), "kimicode", "Kimi Code", cost=False)
-    b.standard(inputs.days("musecode"), "musecode", "Muse Code", counter=muse_tokens)
-    b.standard(inputs.days("cmdcode"), "cmdcode", "Command Code")
-    b.standard(inputs.days("hermes"), "hermes", "Hermes")
-    b.standard(inputs.days("openclaw"), "openclaw", "OpenClaw", counter=openclaw_tokens)
+    b.standard(merged_days(inputs, "kimicode"), "kimicode", "Kimi Code", cost=False)
+    b.standard(merged_days(inputs, "musecode"), "musecode", "Muse Code", counter=muse_tokens)
+    b.standard(merged_days(inputs, "cmdcode"), "cmdcode", "Command Code")
+    b.standard(merged_days(inputs, "hermes"), "hermes", "Hermes")
+    b.standard(merged_days(inputs, "openclaw"), "openclaw", "OpenClaw", counter=openclaw_tokens)
 
     # Qoder 系：没有成本，只有 token
-    for day_key, day in inputs.days("qoderwork").items():
+    for day_key, day in merged_days(inputs, "qoderwork").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
         b.add_tokens(row, day_key, "qoderwork", day.get("in", 0) + day.get("out", 0))
-        model = b.model(f"{display_name(inputs.tools['qoderwork'].get('model') or 'QoderWork')} (QoderWork)",
-                        "qoderwork")
+        model_label = (inputs.tools.get("qoderwork") or {}).get("model") or "QoderWork"
+        model = b.model(f"{display_name(model_label)} (QoderWork)", "qoderwork")
         model["in"] += day.get("in", 0)
         model["out"] += day.get("out", 0)
-    for day_key, day in inputs.days("qoder").items():
+    for day_key, day in merged_days(inputs, "qoder").items():
         if not b.keep(day_key):
             continue
         row = b.day(day_key)
         input_total, cached, output = day.get("in", 0), day.get("cached", 0), day.get("out", 0)
         b.add_tokens(row, day_key, "qoder_ide", input_total + output)
-        model = b.model(f"{display_name(inputs.tools['qoder'].get('model') or 'Qoder')} (Qoder)", "qoder")
+        model_label = (inputs.tools.get("qoder") or {}).get("model") or "Qoder"
+        model = b.model(f"{display_name(model_label)} (Qoder)", "qoder")
         model["in"] += max(input_total - cached, 0)
         model["out"] += output
         model["cr"] += cached
     for tool, label in (("qodercli", "Qoder CLI"), ("qodercli_cn", "Qoder CN")):
-        b.standard(inputs.days(tool), tool, label, cost=False, fields=("in", "out", "cr", "cw"))
+        b.standard(merged_days(inputs, tool), tool, label, cost=False, fields=("in", "out", "cr", "cw"))
 
     _merge_ledger(b)
     return _output(b, inputs, cutoff)

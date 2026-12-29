@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 
 from ..core import ledger, memo, paths, perf
 from ..core.cache import ToolCache
-from ..core.models import display_name
+from ..core.models import _merge_key as model_merge_key, display_name
 from ..core.pricing import strip_context_suffix
-from ..core.timeutil import RANGE_KEYS, local_day, parse_timestamp
+from ..core.timeutil import RANGE_KEYS, local_day, parse_timestamp, usage_local_day_hour
 from . import _shared
 
 TOOL = "claude"
@@ -359,11 +359,16 @@ def _not_more(before, after):
                for model, u in before.items() for key in SIDE_FIELDS)
 
 
-def _normalized(usage):
+def _normalized(usage, spelling=None):
+    """把 cost-state 的模型名去掉上下文后缀；给了 spelling 就把不同写法归到消息里的名字。"""
     merged = {}
     for raw_model, counts in (usage or {}).items():
-        if isinstance(counts, dict):
-            _merge_cumulative(merged, strip_context_suffix(raw_model) or raw_model, counts)
+        if not isinstance(counts, dict):
+            continue
+        model = strip_context_suffix(raw_model) or raw_model
+        if spelling:
+            model = spelling.get(model_merge_key(model), model)
+        _merge_cumulative(merged, model, counts)
     return merged
 
 
@@ -471,12 +476,17 @@ def side_calls(path, entry, subagent_events, book, base=None, base_at=None, cove
                        if t is not None]
     name = os.path.basename(path)
     result = []
-    prev = _normalized(base) if base else {}
+    # cost-state 和对话消息的模型名写法可能不同（前缀、大小写、点号与横杠）；先统一再扣减，避免双算。
+    spelling = {}
+    for event in own + [e for _, e in timed_subagents]:
+        base_model = strip_context_suffix(event.get("model") or "unknown") or "unknown"
+        spelling.setdefault(model_merge_key(base_model), base_model)
+    prev = _normalized(base, spelling) if base else {}
     prev_line, prev_at = 0, base_at
     skip = set(covered) if covered else set()
     for state in states:
         line, at = state.get("line", 0), state.get("at")
-        usage = _normalized(state.get("usage"))
+        usage = _normalized(state.get("usage"), spelling)
         if not usage and prev_line == 0 and prev:
             continue
         restart = any(int((usage.get(model) or {}).get(key, 0)) < int(before.get(key, 0))
@@ -493,6 +503,7 @@ def side_calls(path, entry, subagent_events, book, base=None, base_at=None, cove
         logged = {}
         for _, event in dedupe((path, e) for e in segment):
             model = strip_context_suffix(event.get("model") or "unknown") or "unknown"
+            model = spelling.get(model_merge_key(model), model)
             sums = logged.setdefault(model, dict.fromkeys(SIDE_FIELDS, 0))
             for key in SIDE_FIELDS:
                 sums[key] += int(event.get(key) or 0)
@@ -571,9 +582,11 @@ def valid_entry(entry):
 
 
 def scan(book, ranges, cache_dir=None, root=None):
+    ledger.observe_usage_zone()
     root = root or log_root()
     manifest = paths.walk_files([root], lambda name: name.endswith(".jsonl")) if os.path.isdir(root) else []
-    parts = {"root": root, "files": memo.files_digest(manifest), "rules": RULES_VERSION}
+    parts = {"root": root, "files": memo.files_digest(manifest), "rules": RULES_VERSION,
+             "accounting": ledger.CLAUDE_ACCOUNTING_VERSION}
     return memo.run(TOOL, parts, lambda: _scan(book, ranges, cache_dir, manifest), book, ranges, cache_dir)
 
 
@@ -617,9 +630,10 @@ def summarize(files, manifest, book, ranges):
     per_file = {path: {} for path in files}
     per_file_hours = {path: {} for path in files}
     for path, event in dedupe(items):
-        day_key = local_day(event.get("ts", ""))
-        if day_key is None:
+        located = usage_local_day_hour(event.get("ts", ""))
+        if located is None:
             continue
+        day_key, hour = located
         day = per_file[path].setdefault(day_key, _new_day())
         model = event.get("model") or "unknown"
         for key in ("in", "out", "cr", "cw", "cost"):
@@ -630,7 +644,7 @@ def summarize(files, manifest, book, ranges):
             perf.add_sample(day.setdefault("perf", {}), model, event["out"], timing[0],
                             timing[1] if len(timing) > 1 else None)
         hours = per_file_hours[path].setdefault(day_key, [0] * 24)
-        hours[parse_timestamp(event["ts"]).astimezone().hour] += _token_total(event)
+        hours[hour] += _token_total(event)
 
     live_days, projects = {}, {}
     sessions = {key: set() for key in RANGE_KEYS}

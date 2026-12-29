@@ -5,12 +5,10 @@ import Foundation
 enum DashboardScope {
     /// 本机 `--dashboard` 采集给的原始一份。
     struct Base {
-        var daily: [DailyCost] = []
-        var models: [ModelCost] = []
-        var providerModels: [ModelCost] = []
-        var wrapped: RecapData?
-
-        init() {}
+        var daily: [DailyCost]
+        var models: [ModelCost]
+        var providerModels: [ModelCost]
+        var wrapped: RecapData
 
         init(_ payload: DashboardPayload) {
             daily = payload.daily
@@ -97,10 +95,10 @@ enum DashboardScope {
     }
 
     /// 回顾卡片的头部数字：总 token、总花费、人民币部分、用得最多的模型，按这份用量重算。
-    static func headline(_ usage: UsageSnapshot, period: RecapPeriod, base: RecapData?) -> RecapData {
+    static func headline(_ usage: UsageSnapshot, period: RecapPeriod, base: RecapData) -> RecapData {
         let range = DashboardAggregator.rangeKey(for: period)
         let top = DashboardAggregator.usageModels(from: usage, period: period).max { ($0.tokens ?? 0) < ($1.tokens ?? 0) }
-        var data = base ?? RecapData()
+        var data = base
         data.total_tokens = DashboardAggregator.usageTotalTokens(usage, range)
         data.total_cost = DashboardAggregator.usageTotalCost(usage, range)
         data.cost_cny = (usage.deepseekHarnessStat.periods.get(range).costYuan ?? 0) + (usage.opencodeStat.periods.get(range).costYuan ?? 0)
@@ -112,18 +110,18 @@ enum DashboardScope {
 
     /// 所有设备合起来的回顾：头部数字按合并用量算；时段、星期、项目、活跃天、连续天、巅峰日按各设备加起来。
     static func mergedWrapped(_ usage: UsageSnapshot, period: RecapPeriod, daily: [DailyCost],
-                              base: RecapData?, peers: [PeerDevice]) -> RecapData {
+                              base: RecapData, peers: [PeerDevice]) -> RecapData {
         let others = peers.compactMap { peer -> RecapData? in
             guard let dashboard = peer.dashboard, boundsMatch(peer.rangeBounds, period: period) else { return nil }
             return dashboard.wrapped[period.rawValue]
         }
-        let everyone: [RecapData?] = [base] + others.map { $0 }
+        let everyone: [RecapData] = [base] + others
         var data = headline(usage, period: period, base: base)
 
-        data.hours = DashboardAggregator.sumArrays(everyone.map { $0?.hours ?? [] }, count: 24)
-        data.weekday = DashboardAggregator.sumArrays(everyone.map { $0?.weekday ?? [] }, count: 7)
-        data.projects = DashboardAggregator.mergeProjects(everyone.flatMap { $0?.projects ?? [] })
-        data.max_projs_day = everyone.map { $0?.max_projs_day ?? 0 }.max() ?? 0
+        data.hours = DashboardAggregator.sumArrays(everyone.map(\.hours), count: 24)
+        data.weekday = DashboardAggregator.sumArrays(everyone.map(\.weekday), count: 7)
+        data.projects = DashboardAggregator.mergeProjects(everyone.flatMap(\.projects))
+        data.max_projs_day = everyone.map(\.max_projs_day).max() ?? 0
         data.night_share = DashboardAggregator.nightShare(from: data.hours)
 
         let activeDays = daily.filter { $0.tokens > 0 || $0.total > 0 }.map(\.date).sorted()
@@ -137,7 +135,7 @@ enum DashboardScope {
 
         // 巅峰日 Top 3 按合并后的账本重排；当天做了哪些项目从本机和各设备的原始数据里按日期找回来。
         var dayProjects: [String: [String]] = [:]
-        for wrapped in everyone.compactMap({ $0 }) {
+        for wrapped in everyone {
             for (date, names) in wrapped.day_projects ?? [:] where !names.isEmpty {
                 dayProjects[date, default: []] += names
             }
@@ -153,7 +151,7 @@ enum DashboardScope {
                                projects: dayProjects[day.date].map { Array(Set($0).sorted().prefix(3)) })
             }
 
-        let firsts = ([base?.first_day ?? ""] + others.map(\.first_day) + activeDays).filter { !$0.isEmpty }
+        let firsts = ([base.first_day] + others.map(\.first_day) + activeDays).filter { !$0.isEmpty }
         data.first_day = firsts.min() ?? data.first_day
         data.period = period.rawValue
         return data

@@ -295,12 +295,23 @@ def _usage_rows_nonzero(quota):
         for row in ranges.values())
 
 
-def save_quota(provider, marker_value, quota, now, *, cache_unavailable=False, extra_entry=None):
-    """存下这次查到的额度。不可用、也没有用量的结果默认不存（除非 cache_unavailable）。"""
+def save_quota(provider, marker_value, quota, now, *, cache_unavailable=False, extra_entry=None,
+               preserve_fetched_at=False):
+    """存下这次查到的额度。不可用、也没有用量的结果默认不存（除非 cache_unavailable）。
+    preserve_fetched_at=True 时保留同一 marker 原有的 fetched_at（用于只更新用量不刷新额度时间）。"""
     if not isinstance(quota, dict) or not (quota.get("available") or _usage_rows_nonzero(quota)
                                            or cache_unavailable):
         return
-    entry = {"marker": marker_value, "fetched_at": int(now), "quota": quota}
+    fetched_at = int(now)
+    if preserve_fetched_at:
+        previous = cache_entry(provider)
+        if not isinstance(previous, dict) or previous.get("marker") != marker_value:
+            return
+        prev_fetched = number(previous.get("fetched_at"))
+        if prev_fetched is None:
+            return
+        fetched_at = int(prev_fetched)
+    entry = {"marker": marker_value, "fetched_at": fetched_at, "quota": quota}
     if isinstance(extra_entry, dict):
         for key, value in extra_entry.items():
             if key not in ("marker", "fetched_at", "quota") and value is not None:
@@ -384,7 +395,7 @@ def _empty_usage():
     return {"tokens": 0, "in": 0, "out": 0, "cr": 0, "cw": 0, "reason": 0, "cost": 0.0}
 
 
-def usage_from_days(days, ranges, *, limited_coverage=None):
+def usage_from_days(days, ranges, *, limited_coverage=None, unknown_label=None):
     """{日期: {tokens, in, out, cr, cw, reason, cost, requests, models}} → 七个范围的合计。
 
     tokens 缺失或为 0 时用五项之和；负数、非整数按 0；模型按显示名合并，按 token 从多到少。
@@ -428,7 +439,7 @@ def usage_from_days(days, ranges, *, limited_coverage=None):
     for key, bucket in buckets.items():
         merged = {}
         for name, usage in bucket.pop("models").items():
-            label = display_name(name)
+            label = unknown_label if (unknown_label and name == "unknown") else display_name(name)
             row = merged.setdefault(label, {"name": label, **_empty_usage()})
             for field in ("tokens",) + USAGE_FIELDS:
                 row[field] += usage[field]

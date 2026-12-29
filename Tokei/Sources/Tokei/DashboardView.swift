@@ -24,7 +24,7 @@ struct DashboardView: View, Equatable {
     }
 
     /// 采集给的原始一份，和按设备范围换算后页面上画的一份。
-    @State private var base = DashboardScope.Base()
+    @State private var base: DashboardScope.Base?
     @State private var shown = DashboardScope.Shown()
     @State private var loading = true
     @State private var loadFailed = false
@@ -188,7 +188,7 @@ struct DashboardView: View, Equatable {
 
     /// 只丢本地副本，不动选择（时间范围、热力图跨度）。
     private func clearLocalCache() {
-        base = DashboardScope.Base()
+        base = nil
         shown = DashboardScope.Shown()
         scopeStale = false
         loadFailed = false
@@ -196,17 +196,19 @@ struct DashboardView: View, Equatable {
     }
 
     private func apply(_ payload: DashboardPayload, animated: Bool) {
-        base = DashboardScope.Base(payload)
+        let loaded = DashboardScope.Base(payload)
+        base = loaded
         loadFailed = false
-        applyCachedScope(animated: animated)
+        applyCachedScope(using: loaded, animated: animated)
         withAnimation(Motion.page) { loading = false }
     }
 
-    /// 按当前设备范围重算页面上的一份；有内容了就收起骨架。
-    private func applyCachedScope(animated: Bool) {
+    /// 按当前设备范围重算页面上的一份；没有完整看板底稿时不提前收起骨架，免得只闪出 Grok Bot 列表或多设备半成品。
+    private func applyCachedScope(using explicitBase: DashboardScope.Base? = nil, animated: Bool) {
+        guard let currentBase = explicitBase ?? base else { return }
         let recompute = {
-            let grokBot = grokBotModelsForCurrentScope(usage: DashboardScope.providerUsage(store))
-            shown = DashboardScope.resolve(store: store, period: wrappedPeriod, base: base, grokBot: grokBot)
+            let grokBot = grokBotModelsForCurrentScope(usage: DashboardScope.providerUsage(store), base: currentBase)
+            shown = DashboardScope.resolve(store: store, period: wrappedPeriod, base: currentBase, grokBot: grokBot)
             if !shown.isEmpty { withAnimation(Motion.page) { loading = false } }
         }
         if animated {
@@ -217,7 +219,7 @@ struct DashboardView: View, Equatable {
     }
 
     /// Grok Bot 按账号算：用同步过来的额度明细，不用本机采集脚本的那份。
-    private func grokBotModelsForCurrentScope(usage: UsageSnapshot?) -> [ModelCost] {
+    private func grokBotModelsForCurrentScope(usage: UsageSnapshot?, base: DashboardScope.Base) -> [ModelCost] {
         DashboardScope.grokBotModels(DashboardAggregator.rangeKey(for: wrappedPeriod), usage: usage, base: base.models)
     }
 }

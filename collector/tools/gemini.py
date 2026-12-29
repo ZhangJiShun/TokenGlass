@@ -6,6 +6,7 @@
 同一会话可能有多份文件（快照、变更日志、会话库），只取最完整的一份。
 """
 
+import hashlib
 import json
 import os
 from datetime import datetime, timezone
@@ -15,11 +16,11 @@ from ..core.cache import ToolCache
 from ..core.models import display_name
 from ..core.pricing import _effort_aliases
 from ..core import price_data
-from ..core.timeutil import RANGE_KEYS, parse_timestamp
+from ..core.timeutil import RANGE_KEYS, parse_timestamp, usage_local_day_hour
 from . import _shared
 
 TOOL = "gemini"
-RULES_VERSION = 1
+RULES_VERSION = 2   # 2：按响应 ID 跨分叉去重、读取检查点/重试用量
 
 # Tokei 自动唤醒 Antigravity 时用的工作目录名；agy 会把它写进会话库，认出来的会话不算用量。
 # 必须与 Swift `AntigravityWake.workDirectoryName` 一致。
@@ -28,10 +29,13 @@ _MAX_TOKENS = 100_000_000          # 单次生成超过这个数，是记录解�
 _MIN_EPOCH = 1_577_836_800         # 2020-01-01，更早的时间必然是解错位
 _MAX_EPOCH = 1 << 34
 _VARINT_BYTES = 10                 # 64 位整数最多 10 个字节
+_MAX_PROTO_FIELDS = 4096
+_MAX_RESPONSE_ID_LEN = 128
+_CHECKPOINT_STEP_TYPE = 23         # CORTEX_STEP_TYPE_CHECKPOINT（普通 step 15 是 gen_metadata 镜像）
 _EFFORT = _effort_aliases()
 _ROLE_MODELS = price_data.ANTIGRAVITY_ROLE_MODELS
 # 价格按 Antigravity 角色核实过的模型；这些模型的不同写法合成一行
-_ANTIGRAVITY_MODELS = frozenset((*_ROLE_MODELS.values(), *_EFFORT.values()))
+_ANTIGRAVITY_MODELS = frozenset(("google/gemini-helium", *_ROLE_MODELS.values(), *_EFFORT.values()))
 _FIELDS = ("in", "out", "cached", "thoughts")
 # 逐日记录里的口径版本：账本按它判断新记录能否替换旧记录（改了解析口径就升版本）
 LEDGER_VERSION = 4
@@ -137,34 +141,100 @@ def _varint(data, offset):
 
 
 def fields(data):
-    """[(字段号, 线型, 值)]；遇到坏数据就停在那里，前面解出来的照用。"""
-    if not isinstance(data, (bytes, bytearray)):
+    """[(字段号, 线型, 值)]；大记录走 memoryview，遇到坏数据、零字段号或超出上限就安全退出。"""
+    if not isinstance(data, (bytes, bytearray, memoryview)):
         return []
+    view = memoryview(data) if len(data) > 65536 and not isinstance(data, memoryview) else data
     result, offset = [], 0
-    while offset < len(data):
+    while offset < len(view):
         try:
-            key, offset = _varint(data, offset)
+            key, offset = _varint(view, offset)
+            field_number = key >> 3
+            if not field_number or len(result) >= _MAX_PROTO_FIELDS:
+                return []
             wire = key & 0x7
             if wire == 0:
-                value, offset = _varint(data, offset)
+                value, offset = _varint(view, offset)
             elif wire == 2:
-                length, offset = _varint(data, offset)
-                if offset + length > len(data):
+                length, offset = _varint(view, offset)
+                if offset + length > len(view):
                     break
-                value = data[offset:offset + length]
+                value = view[offset:offset + length]
                 offset += length
             elif wire in (1, 5):
                 width = 8 if wire == 1 else 4
-                if offset + width > len(data):
+                if offset + width > len(view):
                     break
-                value = data[offset:offset + width]
+                value = view[offset:offset + width]
                 offset += width
             else:
                 break
         except ValueError:
             break
-        result.append((key >> 3, wire, value))
+        result.append((field_number, wire, value))
     return result
+
+
+def _response_key(raw):
+    if not isinstance(raw, (bytes, bytearray, memoryview)) or not raw or len(raw) > 4 * _MAX_RESPONSE_ID_LEN:
+        return None
+    try:
+        text = bytes(raw).decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if not text or len(text) > _MAX_RESPONSE_ID_LEN or not text.isprintable() or text != text.strip():
+        return None
+    return hashlib.sha256(("resp:" + text).encode("utf-8")).hexdigest()[:32]
+
+
+def _model_usage(data, *, allow_empty=False):
+    """解 ModelUsageStats（生成记录、检查点摘要、重试记录共用）。
+
+    → (模型枚举号或 None, {in, out, cached, thoughts}, (去重哈希元组))；不合法返回 None。"""
+    counts, ids = {}, {}
+    for number, wire, value in fields(data):
+        if wire == 0 and number in (1, 2, 3, 5, 9, 10):
+            if number != 1 and value > _MAX_TOKENS:
+                return None
+            counts[number] = value
+        elif wire == 2 and number in (7, 11, 12):
+            hashed = _response_key(value)
+            if hashed:
+                ids[number] = hashed
+    cached = counts.get(5, 0)
+    thoughts = counts.get(9, 0)
+    raw_out = counts.get(3, 0)
+    # 字段 4.3 已含思考；优先用显式的回复字数（字段 10）
+    visible = counts.get(10, max(raw_out - thoughts, 0))
+    inp = counts.get(2, 0) + cached
+    if max(inp, visible, cached, thoughts) > _MAX_TOKENS:
+        return None
+    if not allow_empty and not (inp or visible or thoughts):
+        return None
+    # 字段 7（主响应 ID）放首位，与旧缓存保持兼容
+    keys = tuple(ids[k] for k in (7, 11, 12) if k in ids)
+    return counts.get(1), {"in": inp, "out": visible, "cached": cached, "thoughts": thoughts}, keys
+
+
+def _checkpoint_usages(step_fields):
+    """从检查点步骤（step_type == 23）的 metadata 中提取主用量和独立重试用量。"""
+    primary = next((_model_usage(v) for f, w, v in step_fields if f == 9 and w == 2), None)
+    if primary is not None:
+        yield primary
+    for number, wire, info in step_fields:
+        if number != 28 or wire != 2:
+            continue
+        for sub, sub_wire, retry_data in fields(info):
+            if sub != 2 or sub_wire != 2:
+                continue
+            retry = _model_usage(retry_data)
+            if retry is None:
+                continue
+            if primary is None:
+                primary = retry
+            elif not retry[2] or (not primary[2] and retry[:2] == primary[:2]):
+                continue
+            yield retry
 
 
 def _duration(data):
@@ -182,71 +252,73 @@ def _valid_epoch(value):
     return isinstance(value, int) and _MIN_EPOCH <= value <= _MAX_EPOCH
 
 
-def generation(record, fallback_epoch=None):
-    """一条生成记录 → (模型, 输入不含缓存, 回复输出, 缓存读, 思考, 秒级时间, (首字秒, 流式秒)|None)；
-    解不出或数字不可信返回 None。
-
-    记录字段（Antigravity 2.36 的描述符）：19 模型名；4 用量 {2 输入, 3 输出含思考, 5 缓存读,
-    9 思考, 10 回复}；11 首字延迟、12 首字到结束的流式时长（Duration）；9→4→1 开始时间（秒）。
-    """
-    model, inp, out, cached, thoughts, reply, epoch = "unknown", 0, 0, 0, 0, None, None
+def _parse_generation(record, fallback_epoch=None):
+    """一条生成记录 → (模型, 枚举号, tokens字典, 响应哈希元组, 秒级时间, timing|None)；解不出返回 None。"""
+    model, enum, epoch = "unknown", None, None
     ttft = stream = None
+    usage_data = None
     for number, wire, value in fields(record):
         if wire != 2:
+            if number == 3 and wire == 0:
+                enum = value
             continue
         if number == 11:
             ttft = _duration(value)
         elif number == 12:
             stream = _duration(value)
-        elif number == 19:
+        elif number == 19 and len(value) <= 480:
             try:
-                model = value.decode("utf-8")
+                model = bytes(value).decode("utf-8")
             except UnicodeDecodeError:
                 pass
         elif number == 4:
-            for sub, sub_wire, amount in fields(value):
-                if sub_wire != 0:
-                    continue
-                if sub == 2:
-                    inp = amount
-                elif sub == 3:
-                    out = amount
-                elif sub == 5:
-                    cached = amount
-                elif sub == 9:
-                    thoughts = amount
-                elif sub == 10:
-                    reply = amount
+            usage_data = value
         elif number == 9:
             for sub, sub_wire, inner in fields(value):
                 if sub == 4 and sub_wire == 2:
                     for leaf, leaf_wire, stamp in fields(inner):
                         if leaf == 1 and leaf_wire == 0:
                             epoch = stamp
-    # 宁可丢一条也不记错：错位解出的天文数字会污染逐日统计
     if not _valid_epoch(epoch):
         epoch = fallback_epoch
     if not _valid_epoch(epoch):
         return None
-    if max(inp, out, cached, thoughts, reply or 0) > _MAX_TOKENS:
+    if usage_data is None:
         return None
+    parsed_usage = _model_usage(usage_data, allow_empty=True)
+    if parsed_usage is None:
+        return None
+    usage_enum, tokens, keys = parsed_usage
+    if enum is None:
+        enum = usage_enum
     if not model or len(model) > 120 or not model.isprintable():
         model = "unknown"
-    # 字段 4.3 已含思考；只记回复部分，思考单独记
-    visible = reply if reply is not None else max(out - thoughts, 0)
     timing = (ttft, stream) if ttft is not None and stream is not None else None
-    return model, inp, visible, cached, thoughts, epoch, timing
+    return model, enum, tokens, keys, epoch, timing
 
 
-def _step_epoch(metadata):
+def generation(record, fallback_epoch=None):
+    """兼容原有签名：返回 (模型, 输入不含缓存, 回复输出, 缓存读, 思考, 秒级时间, (首字秒, 流式秒)|None)。"""
+    parsed = _parse_generation(record, fallback_epoch)
+    if parsed is None:
+        return None
+    model, _enum, tokens, _keys, epoch, timing = parsed
+    return model, max(tokens["in"] - tokens["cached"], 0), tokens["out"], tokens["cached"], tokens["thoughts"], epoch, timing
+
+
+def _step_epoch_from_fields(step_fields):
     """steps.metadata 的字段 1 是 google.protobuf.Timestamp。"""
-    for number, wire, value in fields(metadata):
+    for number, wire, value in step_fields:
         if number != 1 or wire != 2:
             continue
         for sub, sub_wire, stamp in fields(value):
             if sub == 1 and sub_wire == 0 and _valid_epoch(stamp):
                 return stamp
     return None
+
+
+def _step_epoch(metadata):
+    return _step_epoch_from_fields(fields(metadata))
 
 
 def _packed(data):
@@ -276,18 +348,36 @@ NOTHING = "nothing"
 
 
 def load_database(path):
-    """Antigravity 会话库 → 会话条目；是自动唤醒、没有用量返回 NOTHING，读不了（库被锁等）返回 None。"""
+    """Antigravity 会话库 → 会话条目（含 gen_metadata 与检查点/重试步骤用量）；
+    是自动唤醒、没有用量返回 NOTHING，读不了（库被锁等）返回 None。"""
     connection = None
+    checkpoints = []
+    step_rows = []
+    rows = ()
     try:
         connection = _shared.open_sqlite(path)
         connection.execute("BEGIN")   # 两张表读同一个快照
         if _is_wake(connection):
             return NOTHING
-        rows = connection.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").fetchall()
         try:
-            step_rows = connection.execute("SELECT idx, metadata FROM steps").fetchall()
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(steps)")}
         except Exception:
-            step_rows = []
+            columns = set()
+        if columns:
+            kind = "step_type" if "step_type" in columns else "NULL"
+            try:
+                step_rows = connection.execute(
+                    f"SELECT idx, metadata, {kind} FROM steps WHERE typeof(idx)='integer' "
+                    "AND typeof(metadata)='blob' AND length(metadata) BETWEEN 1 AND 1048576"
+                ).fetchall()
+            except Exception:
+                step_rows = []
+        try:
+            rows = connection.execute("SELECT idx, data FROM gen_metadata ORDER BY idx ASC").fetchall()
+        except Exception:
+            if not step_rows:
+                return None
+            rows = ()
     except Exception:
         return None
     finally:
@@ -295,12 +385,24 @@ def load_database(path):
             connection.close()
 
     step_epochs = {}
-    for idx, metadata in step_rows:
-        epoch = _step_epoch(metadata)
+    for row_index, (idx, metadata, step_type) in enumerate(step_rows):
+        if row_index >= 250_000:
+            return None
+        parsed_fields = fields(metadata)
+        epoch = _step_epoch_from_fields(parsed_fields)
         if epoch is not None and isinstance(idx, int):
             step_epochs[idx] = epoch
+            if step_type == _CHECKPOINT_STEP_TYPE:
+                for attempt, usage in enumerate(_checkpoint_usages(parsed_fields)):
+                    if len(checkpoints) >= 100_000:
+                        return None
+                    checkpoints.append((idx, attempt, epoch, *usage))
     name = os.path.basename(path)
     events, newest = [], ""
+    model_names = {}
+    seen_keys = set()
+    checkpoint_keys = {key for _, _, _, _, _, keys in checkpoints for key in keys}
+
     for idx, data in rows:
         if not data:
             continue
@@ -319,18 +421,44 @@ def load_database(path):
             if number != 1 or wire != 2:
                 continue
             try:
-                parsed = generation(value, fallback)
+                parsed = _parse_generation(value, fallback)
             except Exception:   # 一条坏记录不连累同一个库里的其他记录
                 parsed = None
             if parsed is None:
                 continue
-            model, inp, out, cached, thoughts, epoch, timing = parsed
+            model, enum, tokens, keys, epoch, timing = parsed
+            if enum is not None and model != "unknown":
+                model_names[enum] = model
             stamp = _iso(epoch)
             newest = max(newest, stamp)
-            events.append({"id": f"{name}:{idx}:{index}", "ts": stamp, "model": model,
-                           "in": inp + cached, "out": out, "cached": cached, "thoughts": thoughts,
-                           "timing": list(timing) if timing else None})
+            event = {"id": f"{name}:{idx}:{index}", "ts": stamp, "model": model,
+                     "in": tokens["in"], "out": tokens["out"],
+                     "cached": tokens["cached"], "thoughts": tokens["thoughts"],
+                     "timing": list(timing) if timing else None}
+            if keys:
+                event["rkeys"] = list(keys)
+                if checkpoint_keys:
+                    seen_keys.update(k for k in keys if k in checkpoint_keys)
+            events.append(event)
             index += 1
+
+    # 补记检查点与独立重试用量（排除已出现在 gen_metadata 里的同响应 ID，不计入速度样本）
+    for step_idx, attempt, epoch, enum, tokens, keys in checkpoints:
+        if keys and any(k in seen_keys for k in keys):
+            continue
+        if keys:
+            seen_keys.update(keys)
+        model = model_names.get(enum, "unknown") if enum is not None else "unknown"
+        stamp = _iso(epoch)
+        newest = max(newest, stamp)
+        event = {"id": f"{name}:cp:{step_idx}:{attempt}", "ts": stamp, "model": model,
+                 "in": tokens["in"], "out": tokens["out"],
+                 "cached": tokens["cached"], "thoughts": tokens["thoughts"],
+                 "timing": None}
+        if keys:
+            event["rkeys"] = list(keys)
+        events.append(event)
+
     if not events:
         return NOTHING
     return {"sid": name[:-3] if name.endswith(".db") else name, "updated": newest, "rank": 3,
@@ -430,21 +558,16 @@ def load_session_file(path):
 # ---------------------------------------------------------------- 汇总
 
 def event_cost(book, model, inp, out, cached, thoughts):
-    """inp 含缓存；思考按输出价。"""
+    """inp 含缓存；思考按输出价；未解析的 unknown 检查点模型不计价。"""
+    if model == "unknown" and book.pricing_id(model) is None:
+        return 0.0
     price = book.price(model)
     return (max(inp - cached, 0) * price["in"] + cached * price["cache_read"]
             + (out + thoughts) * price["out"]) / 1e6
 
 
 def _local_day_hour(stamp):
-    parsed = parse_timestamp(stamp) if isinstance(stamp, str) else None
-    if parsed is None:
-        return None
-    try:
-        local = parsed.astimezone()
-    except (ValueError, OverflowError, OSError):
-        return None
-    return local.date().isoformat(), local.hour
+    return usage_local_day_hour(stamp)
 
 
 def _new_row():
@@ -470,6 +593,7 @@ def valid_entry(entry):
 
 
 def scan(book, ranges, cache_dir=None, dirs=None):
+    ledger.observe_usage_zone()
     files = session_files(dirs)
     # 会话库的新数据可能全在 -wal 里，签名把它算上
     signatures = [(path, _shared.sqlite_signature(path)) if path.endswith(".db") else path for path in files]
@@ -517,10 +641,22 @@ def summarize(entries, book, ranges):
         if sid not in chosen or score > chosen[sid][0]:
             chosen[sid] = (score, entry)
 
+    # Antigravity 会话库（rank == 3）跨分叉会话按响应 ID 去重；顺序稳定，保留最先出现的那份
+    seen_db_rkeys = set()
+    deduped_days = set()
     days = {}
-    for sid, (_, entry) in chosen.items():
+    for sid, (_, entry) in sorted(chosen.items(), key=lambda item: (item[1][1]["rank"], item[1][1].get("updated") or "", item[0])):
+        is_db = entry.get("rank") == 3
         for event in entry["events"]:
             located = _local_day_hour(event.get("ts"))
+            if is_db:
+                rkeys = event.get("rkeys") or ()
+                if rkeys:
+                    if any(k in seen_db_rkeys for k in rkeys):
+                        if located is not None:
+                            deduped_days.add(located[0])
+                        continue
+                    seen_db_rkeys.update(rkeys)
             if located is None:
                 continue
             model = event.get("model") or "unknown"
@@ -529,6 +665,8 @@ def summarize(entries, book, ranges):
             day = days.setdefault(located[0], dict(
                 _new_day(), sessions=set(), hours=[0] * 24,
                 _ledger_version=LEDGER_VERSION, _role_pricing_version=ROLE_PRICING_VERSION))
+            if located[0] in deduped_days:
+                day["_ledger_version"] = LEDGER_VERSION + 1
             if event.get("timing"):
                 ttft, stream = event["timing"]
                 # 流式时长包含思考过程，分子只算可见回复会让思考越多的模型看起来越慢
@@ -537,6 +675,9 @@ def summarize(entries, book, ranges):
             day["sessions"].add(sid)
             day["hours"][located[1]] += values["in"] + values["out"] + values["thoughts"]
             _add(day["models"].setdefault(model, _new_row()), values)
+    for day_key in deduped_days:
+        if day_key in days:
+            days[day_key]["_ledger_version"] = LEDGER_VERSION + 1
 
     buckets = {key: dict(_new_day(), sessions=set()) for key in RANGE_KEYS}
     for day_key, day in days.items():   # 会话数只能来自现存日志（被清掉的日志无从归属）
@@ -583,7 +724,8 @@ def format_range(bucket, book):
             row[key] += usage[key]
     rows = []
     for model, usage in sorted(grouped.items(), key=lambda item: -item[1]["cost"]):
-        price = book.price(model)
+        unpriced_unknown = model == "unknown" and book.pricing_id(model) is None
+        price = {"in": 0.0, "out": 0.0, "cache_read": 0.0} if unpriced_unknown else book.price(model)
         row = {"name": display_name(model), **usage,
                "pin": price["in"], "pout": price["out"], "pcr": price["cache_read"]}
         identity = book.alias(model) or book.normalize(model)

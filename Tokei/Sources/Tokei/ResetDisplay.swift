@@ -127,7 +127,9 @@ struct ResetDisplay {
         case .landed(let e, let at, let local)?: kind = .landed; event = e; landedAt = at; localAt = local
         case nil:
             kind = .idle
-            if let pending = feed.current, feed.isOverdueCapped(pending, at: now) {
+            if let pending = feed.current, feed.isOverdueCapped(pending, at: now),
+               let end = pending.window?.through ?? pending.window?.from,
+               now.timeIntervalSince(end) < likelyWindow {
                 kind = .unconfirmed; event = pending
             } else if let last = feed.lastLanded, last.phase(at: now) == .likely,
                let end = last.window?.through, now.timeIntervalSince(end) < likelyWindow {

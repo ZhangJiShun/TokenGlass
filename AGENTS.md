@@ -19,6 +19,6 @@
 - `CLAUDE.md` 是指向 `AGENTS.md` 的软链接，只改 `AGENTS.md`。
 
 ## 文档索引
-- 架构地图：`docs/architecture.md` · 高危审查：`REVIEW.md`
+- 架构地图：`docs/architecture.md` · 高危审查：`REVIEW.md` · 自动同步：`docs/upstream-auto-sync.md`
 - 规格索引：`docs/collector-spec/README.md`、`docs/app-spec/README.md`
 - 口径词汇：`CALCULATION.md`、`CONTEXT.md` · 贡献：`CONTRIBUTING.md`

@@ -6,7 +6,7 @@ Claude 先把 cost-state 换算成侧调用再全局去重，Codex 只认正本�
 import math
 
 from ..core.cache import ToolCache
-from ..core.timeutil import local_day, parse_timestamp
+from ..core.timeutil import parse_timestamp, usage_local_day_hour
 from ..tools import claude, codex, gemini
 
 
@@ -62,10 +62,10 @@ class EventSource:
         rows = []
         for path, event in claude.dedupe(items):
             moment = parse_timestamp(event.get("ts", ""))
-            if moment is None:
+            located = usage_local_day_hour(event.get("ts", ""))
+            if moment is None or located is None:
                 continue
-            moment = moment.astimezone()
-            row = (int(moment.timestamp()), moment.date().isoformat(), claude._token_total(event),
+            row = (int(moment.timestamp()), located[0], claude._token_total(event),
                    _cost(event.get("cost")))
             rows.append(row + (path,) if with_path else row)
         return rows
@@ -96,7 +96,9 @@ class EventSource:
                 model = codex.event_model(event, self.book)
                 if codex.is_reserve_model(model):
                     continue
-                rows.append((moment, str(event[codex.DAY]), li + lo, _cost(self.book.codex_cost(model, li, lc, lo))))
+                located = usage_local_day_hour(event[codex.TS])
+                day_key = located[0] if located is not None else str(event[codex.DAY])
+                rows.append((moment, day_key, li + lo, _cost(self.book.codex_cost(model, li, lc, lo))))
         return rows
 
     def gemini_entries(self):

@@ -23,7 +23,7 @@ from ..core.timeutil import RANGE_KEYS
 from . import _shared
 
 TOOL = "deepseek_harness"
-RULES_VERSION = 2   # 调用带小时、会话带项目名
+RULES_VERSION = 3   # 3：DeepSeek Flash 网关横杠版本号对齐重算
 COST_VERSION = 7    # 账本里成本口径的版本
 DEFAULT_MODEL = "deepseek-v4-pro"
 DEFAULT_PROVIDER = "deepseek-official"

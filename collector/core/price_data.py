@@ -36,6 +36,7 @@ BASE_PRICES = {'anthropic/claude-fable-5.2': {'in': 8.0, 'out': 40.0, 'cache_rea
  'google/gemini-4-carbon': {'in': 4.0, 'out': 20.0, 'cache_read': 0.2, 'cache_write': 0.0},
  'google/gemini-4-argon': {'in': 4.0, 'out': 20.0, 'cache_read': 0.2, 'cache_write': 0.0},
  'google/gemini-4-hydrogen': {'in': 1.5, 'out': 7.5, 'cache_read': 0.075, 'cache_write': 0.0},
+ 'google/gemini-helium': {'in': 1.5, 'out': 7.5, 'cache_read': 0.075, 'cache_write': 0.0},
  'x-ai/grok-4.6': {'in': 2.0, 'out': 6.0, 'cache_read': 0.5, 'cache_write': 0.0},
  'x-ai/grok-4.5': {'in': 2.0, 'out': 6.0, 'cache_read': 0.3, 'cache_write': 0.0},
  'tencent/hy3': {'in': 0.14, 'out': 0.58, 'cache_read': 0.035, 'cache_write': 0.0},

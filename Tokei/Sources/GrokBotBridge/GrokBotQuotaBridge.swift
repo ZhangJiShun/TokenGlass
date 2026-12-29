@@ -18,6 +18,8 @@ public enum GrokBotQuotaBridge: Swift.Sendable {
     private static let host = "api2.cursor.sh"
     private static let quotaURL = URL(string: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus")!
     private static let usageURL = URL(string: "https://api2.cursor.sh/aiserver.v1.DashboardService/GetFilteredUsageEvents")!
+    /// 请求超时时间：建立新 HTTPS 连接加上首次额度 POST 在慢网下常超过 4 秒。
+    static let requestTimeout: TimeInterval = 10
     /// 单个响应、请求体、本地密文文件的上限；用量分页的响应单独放宽。
     private static let responseByteLimit = 2 * 1024 * 1024
     private static let usagePageByteLimit = 16 * 1024 * 1024
@@ -369,7 +371,7 @@ public enum GrokBotQuotaBridge: Swift.Sendable {
     }
 
     private static func fetchQuota(_ login: Credential) -> [String: Any]? {
-        post(quotaURL, body: [:], login: login, timeout: 4, maxBytes: responseByteLimit)
+        post(quotaURL, body: [:], login: login, timeout: requestTimeout, maxBytes: responseByteLimit)
     }
 
     /// `--since <毫秒>`：采集器按天存着事件，只需补最近的；没给就从年初拉。
@@ -400,7 +402,7 @@ public enum GrokBotQuotaBridge: Swift.Sendable {
                 "page": page, "pageSize": eventsPerPage,
                 "startDate": String(start), "endDate": String(end), "clientType": "sand",
             ]
-            guard let response = post(usageURL, body: body, login: login, timeout: 10, maxBytes: usagePageByteLimit),
+            guard let response = post(usageURL, body: body, login: login, timeout: requestTimeout, maxBytes: usagePageByteLimit),
                   let batch = response["usageEventsDisplay"] as? [[String: Any]] else { return nil }
             if let total = intValue(response["totalUsageEventsCount"]), total >= 0 {
                 if let serverTotal, serverTotal != total { return nil }

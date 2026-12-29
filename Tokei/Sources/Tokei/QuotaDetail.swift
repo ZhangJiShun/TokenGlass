@@ -88,6 +88,8 @@ struct QuotaCycle: Identifiable, Codable {
     var projectionAvailable: Bool?
     /// 读数是缓存里上次确认的（而不是这次实时读到的），值为当时的时间戳。
     var cachedReadingAt: Int?
+    /// 周额度提前回升、重置时间未变时，当前段从首次观测到回升的时间估算起算。
+    var inferredRefill: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case toolID = "tool", windowKind = "window", windowID = "window_id", windowTitle = "window_title"
@@ -95,6 +97,7 @@ struct QuotaCycle: Identifiable, Codable {
         case start, end, current
         case tokens, apiCost = "cost", usedPct = "used_pct", devices, approx, tokensKnownFlag = "tokens_known"
         case projectionAvailable = "projection_available", cachedReadingAt = "cached_reading_at"
+        case inferredRefill = "inferred_refill"
     }
 
     var id: String { [toolID, account ?? "", windowID ?? "", String(start)].joined(separator: "-") }

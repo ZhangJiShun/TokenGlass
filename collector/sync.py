@@ -218,8 +218,19 @@ def write_sync(usage, sources=None):
         return 1
     payload = dict(usage)
     if ledger.get("tools"):
-        payload["_ledger"] = ledger   # 账本随快照异地备份，本地账本丢失时可恢复
+        # 时区变化时间线只留本机，不随跨设备同步快照外发
+        backup_ledger = {k: v for k, v in ledger.items() if k != "_usage_calendar"}
+        payload["_ledger"] = backup_ledger   # 账本随快照异地备份，本地账本丢失时可恢复
     anchors = sources.anchors()
     if anchors:
-        payload["_quota_anchors"] = anchors
+        cleaned_anchors = {}
+        for key, rows in anchors.items():
+            if key.startswith("antigravity-") and isinstance(rows, list):
+                cleaned_anchors[key] = [
+                    {k: v for k, v in row.items() if k != "_refill"} if isinstance(row, dict) else row
+                    for row in rows
+                ]
+            else:
+                cleaned_anchors[key] = rows
+        payload["_quota_anchors"] = cleaned_anchors
     return 0 if write_configured(payload, sources) else 1

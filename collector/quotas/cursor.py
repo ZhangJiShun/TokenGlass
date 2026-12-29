@@ -237,7 +237,14 @@ def _empty_tokens():
     return {"tokens": 0, "in": 0, "out": 0, "cr": 0, "cw": 0, "reason": 0, "cost": 0.0}
 
 
-def usage_from_events(ctx, events):
+def _grok_bot_model_name(value):
+    name = value.strip() if isinstance(value, str) else ""
+    if not name or len(name) > 200 or not name.isprintable() or name in ("-", "—", "–"):
+        return "unknown"
+    return name
+
+
+def usage_from_events(ctx, events, *, unknown_label=None, grok_bot=False):
     """Cursor 后台的用量事件（Grok Bot 助手给的也是这个格式）→ 逐日用量和七个范围。"""
     days = {}
     for event in events if isinstance(events, list) else []:
@@ -263,7 +270,8 @@ def usage_from_events(ctx, events):
         cents = common.number(tokens.get("totalCents"))
         cost = cents / 100.0 if cents is not None and cents >= 0 else 0.0
         model = event.get("model")
-        model = model.strip() if isinstance(model, str) and model.strip() else "unknown"
+        model = _grok_bot_model_name(model) if grok_bot else (
+            model.strip() if isinstance(model, str) and model.strip() else "unknown")
         day = days.setdefault(moment.date().isoformat(),
                               dict(_empty_tokens(), requests=0, models={}, hours=[0] * 24))
         day["tokens"] += total
@@ -276,7 +284,7 @@ def usage_from_events(ctx, events):
         for field, value in parts.items():
             day[field] += value
             row[field] += value
-    return common.usage_from_days(days, Ranges(ctx.now_datetime()))
+    return common.usage_from_days(days, Ranges(ctx.now_datetime()), unknown_label=unknown_label)
 
 
 def _overlap(previous, current):

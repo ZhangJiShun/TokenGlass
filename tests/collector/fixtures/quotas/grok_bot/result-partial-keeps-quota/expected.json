@@ -1,5 +1,20 @@
 {
- "commands": [],
+ "commands": [
+  {
+   "argv": [
+    "/Applications/TokenGlass.app/Contents/MacOS/TokenGlass",
+    "--grok-bot-helper-version"
+   ],
+   "input": null
+  },
+  {
+   "argv": [
+    "/Applications/Tokei.app/Contents/MacOS/Tokei",
+    "--grok-bot-helper-version"
+   ],
+   "input": null
+  }
+ ],
  "output": {
   "account": null,
   "available": true,
@@ -317,6 +332,283 @@
    "marker": "0454b5b2d62ac4767241c361db40b7dcb4840428d1bce864ff132b6c1cd4aa8b",
    "pid": 99999999,
    "started": 1765760340
+  },
+  ".tokei/provider_quota_cache.json": {
+   "version": 1,
+   "providers": {
+    "grok_bot": {
+     "marker": "0454b5b2d62ac4767241c361db40b7dcb4840428d1bce864ff132b6c1cd4aa8b",
+     "fetched_at": 1765759400,
+     "quota": {
+      "available": true,
+      "plan": "SuperGrok",
+      "account": null,
+      "windows": [
+       {
+        "id": "grok-bot-period",
+        "title": "本周期额度",
+        "used_pct": 37.5,
+        "reset": 1766106000,
+        "window_minutes": 10080,
+        "detail": null,
+        "usage_known": true
+       }
+      ],
+      "details": [],
+      "source": "grok-bot-api",
+      "updated": 1765759400,
+      "stale": false,
+      "usage": {
+       "ranges": {
+        "today": {
+         "tokens": 0,
+         "in": 0,
+         "out": 0,
+         "cr": 0,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.0,
+         "requests": 0,
+         "hit": 0.0,
+         "models": []
+        },
+        "yesterday": {
+         "tokens": 4200,
+         "in": 1000,
+         "out": 200,
+         "cr": 3000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.04,
+         "requests": 1,
+         "hit": 75.0,
+         "models": [
+          {
+           "name": "Grok Code Fast",
+           "tokens": 4200,
+           "in": 1000,
+           "out": 200,
+           "cr": 3000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.04
+          }
+         ]
+        },
+        "week": {
+         "tokens": 0,
+         "in": 0,
+         "out": 0,
+         "cr": 0,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.0,
+         "requests": 0,
+         "hit": 0.0,
+         "models": []
+        },
+        "last_week": {
+         "tokens": 12600,
+         "in": 3000,
+         "out": 600,
+         "cr": 9000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.12,
+         "requests": 3,
+         "hit": 75.0,
+         "models": [
+          {
+           "name": "Grok Code Fast",
+           "tokens": 12600,
+           "in": 3000,
+           "out": 600,
+           "cr": 9000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.12
+          }
+         ]
+        },
+        "month": {
+         "tokens": 12600,
+         "in": 3000,
+         "out": 600,
+         "cr": 9000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.12,
+         "requests": 3,
+         "hit": 75.0,
+         "models": [
+          {
+           "name": "Grok Code Fast",
+           "tokens": 12600,
+           "in": 3000,
+           "out": 600,
+           "cr": 9000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.12
+          }
+         ]
+        },
+        "year": {
+         "tokens": 12600,
+         "in": 3000,
+         "out": 600,
+         "cr": 9000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.12,
+         "requests": 3,
+         "hit": 75.0,
+         "models": [
+          {
+           "name": "Grok Code Fast",
+           "tokens": 12600,
+           "in": 3000,
+           "out": 600,
+           "cr": 9000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.12
+          }
+         ]
+        },
+        "all": {
+         "tokens": 12600,
+         "in": 3000,
+         "out": 600,
+         "cr": 9000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.12,
+         "requests": 3,
+         "hit": 75.0,
+         "models": [
+          {
+           "name": "Grok Code Fast",
+           "tokens": 12600,
+           "in": 3000,
+           "out": 600,
+           "cr": 9000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.12
+          }
+         ],
+         "coverage": "本年"
+        }
+       },
+       "days": {
+        "2025-12-13": {
+         "tokens": 8400,
+         "in": 2000,
+         "out": 400,
+         "cr": 6000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.08,
+         "requests": 2,
+         "models": {
+          "grok-code-fast": {
+           "tokens": 8400,
+           "in": 2000,
+           "out": 400,
+           "cr": 6000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.08
+          }
+         },
+         "hours": [
+          0,
+          4200,
+          4200,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+         ]
+        },
+        "2025-12-14": {
+         "tokens": 4200,
+         "in": 1000,
+         "out": 200,
+         "cr": 3000,
+         "cw": 0,
+         "reason": 0,
+         "cost": 0.04,
+         "requests": 1,
+         "models": {
+          "grok-code-fast": {
+           "tokens": 4200,
+           "in": 1000,
+           "out": 200,
+           "cr": 3000,
+           "cw": 0,
+           "reason": 0,
+           "cost": 0.04
+          }
+         },
+         "hours": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          4200,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+         ]
+        }
+       }
+      },
+      "usage_fetch": {
+       "status": "partial",
+       "received_events": 5,
+       "reported_events": 9,
+       "latest_day": "2025-12-14"
+      }
+     },
+     "attempted_at": 1765760400,
+     "attempt_result": "failed"
+    }
+   }
   }
  }
 }

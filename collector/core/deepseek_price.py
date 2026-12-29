@@ -8,6 +8,8 @@
 
 from datetime import datetime, timezone
 
+from .pricing import deepseek_flash_name
+
 NEW_PRICING_START = datetime(2026, 8, 16, 16, tzinfo=timezone.utc)
 FLASH_CUT_START = datetime(2026, 9, 10, 4, tzinfo=timezone.utc)
 
@@ -36,10 +38,15 @@ _FLASH = ("deepseek-v4-flash", "deepseek-v4-flash-0731", "deepseek-v4-flash-visi
 
 def official_model(model, book):
     """日志里的模型名 → 官方价表里的型号；不是官方价表里的型号返回 None。"""
-    bare = (book.normalize(model) or "").rsplit("/", 1)[-1]
+    normalized = book.normalize(model) or ""
+    bare = normalized.rsplit("/", 1)[-1]
     if bare in _PRO:
         return "deepseek-v4-pro"
     if bare in _FLASH:
+        return "deepseek-v4-flash"
+    canonical_flash = deepseek_flash_name(normalized)
+    if canonical_flash and (canonical_flash.startswith("deepseek-v4-flash")
+                            or canonical_flash.startswith("deepseek-v4.1-flash")):
         return "deepseek-v4-flash"
     return None
 
