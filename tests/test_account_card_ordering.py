@@ -9,13 +9,21 @@ class AccountCardOrderingTests(unittest.TestCase):
         result = run_swift_check([SRC / "AccountCardOrdering.swift", SWIFT_TESTS_DIR / "AccountCardOrderingCheck.swift"])
         self.assertIn("account card ordering checks passed", result.stdout)
 
-    def test_accounts_page_uses_local_activity_not_fixed_order(self):
+    def test_accounts_page_snapshots_local_activity_on_panel_open(self):
         page = (SRC / "AccountsPageView.swift").read_text()
         delegate = (SRC / "AppDelegate.swift").read_text()
         self.assertIn("AccountCardOrdering.ordered(available, active: store.accountCardActiveTools)", page)
         self.assertIn("activityTracker.active(now: now, hold: dynamicSettings.hold", delegate)
-        self.assertIn("updateAccountCardActivity()", delegate)
-        self.assertIn("if isPanelShown { scheduleDynamicExpiry() }", delegate)
+        # 仅在打开面板那一刻快照一次在用工具；开着期间不重排，避免设置时卡片突然跳走。
+        show = delegate.split("private func showPanel(anchorButton", 1)[1].split("panelController.show(", 1)[0]
+        self.assertIn("updateAccountCardActivity()", show)
+        self.assertEqual(
+            delegate.count("updateAccountCardActivity("),
+            2,
+            "AppDelegate 中 updateAccountCardActivity( 只能出现定义与 showPanel 调用两处",
+        )
+        expiry = delegate.split("private func scheduleDynamicExpiry()", 1)[1].split("private func fitStatusItemWidth(", 1)[0]
+        self.assertNotIn("Set(ActivityTool.all)", expiry, "面板开着时不要为账号页额外扩大到期重排范围")
 
     def test_accounts_page_respects_hidden_cards_and_reveal(self):
         page = (SRC / "AccountsPageView.swift").read_text()

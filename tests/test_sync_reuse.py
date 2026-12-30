@@ -246,6 +246,11 @@ final class WakeOrchestrator {
     static let shared = WakeOrchestrator()
     func observeCodex(_ codex: Any) {}
 }
+@MainActor
+final class CodexRelayOrchestrator {
+    static let shared = CodexRelayOrchestrator()
+    func observeCodex(_ codex: Any) {}
+}
 enum SubscriptionReminderNotifier { static func observe(_ usage: UsageSnapshot) {} }
 final class DashboardRepository {
     enum Scope { case all }

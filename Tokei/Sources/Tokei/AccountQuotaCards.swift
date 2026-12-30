@@ -19,6 +19,7 @@ struct CodexAccountCard: View {
     @AppStorage(AppPreferences.accountsCodexSwitchExpanded.name) private var switchExpanded = AccountsShot.expand
     @AppStorage(AppPreferences.accountsCodexManageExpanded.name) private var manageExpanded = AccountsShot.expand
     @ObservedObject private var resumeStore = CodexResumeStore.shared
+    @ObservedObject private var relayOrchestrator = CodexRelayOrchestrator.shared
     @State private var syncCollapsedWhileBusy = false
     @State private var reloginRequestToken = 0
     @State private var quickResumeRequest: CodexResumeQuickRequest?
@@ -96,7 +97,8 @@ struct CodexAccountCard: View {
             }
         }
         if let resetTime = depletedFiveHourReset(percent: codex.fiveHourPercent, stale: codex.fiveHourIsStale, reset: codex.fiveHourResetTime),
-           resumeStore.tasks.isEmpty {
+           resumeStore.tasks.isEmpty,
+           relayOrchestrator.relayJob?.phase.isActive != true {
             CodexDepletedResumeBanner(resetTime: resetTime) {
                 requestQuickResume(presetId: "single", time: resetTime)
             }
@@ -162,7 +164,8 @@ struct CodexAccountCard: View {
                 }
             }
             if let resetTime = depletedFiveHourReset(percent: a.fiveHourPercent, stale: a.fiveHourIsStale, reset: a.fiveHourResetTime),
-               resumeStore.tasks.isEmpty {
+               resumeStore.tasks.isEmpty,
+               relayOrchestrator.relayJob?.phase.isActive != true {
                 CodexDepletedResumeBanner(resetTime: resetTime) {
                     requestQuickResume(presetId: "acct-\(a.accountBadge)", time: resetTime)
                 }
@@ -193,6 +196,7 @@ struct CodexAccountCard: View {
             CodexResumeSection(
                 presets: multiResumePresets(accounts),
                 preferredPresetId: "acct-\(pickedAccount.accountBadge)",
+                accounts: accounts,
                 expanded: $resumeExpanded,
                 quickRequest: $quickResumeRequest
             )
@@ -257,7 +261,13 @@ struct CodexAccountCard: View {
                   let time = CodexResumeAutomation.recommendedTime(resetEpoch: reset, now: now) else {
                 return nil
             }
-            return CodexResumePreset(id: "acct-\(acct.accountBadge)", badgeNumber: acct.accountBadge, time: time)
+            return CodexResumePreset(
+                id: "acct-\(acct.accountBadge)",
+                badgeNumber: acct.accountBadge,
+                time: time,
+                accountId: acct.accountId,
+                isSignedIn: acct.isSignedIn
+            )
         }
     }
 

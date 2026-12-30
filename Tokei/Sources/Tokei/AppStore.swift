@@ -58,7 +58,7 @@ final class Store: ObservableObject {
     }
     /// 打开面板那一刻正在用的工具（统计 id，优先的在前）：表盘这次先停在它们身上，见 `ActivityDialChoice`。
     var dialAutoCandidates: [String] = []
-    /// 账号页在用工具，最近活动的在前；仅顺序变化时发布。
+    /// 打开面板那一刻账号页的在用工具（最近活动的在前）；面板开着期间锁定不重排，避免操作时卡片跳动。
     @Published var accountCardActiveTools: [String] = []
     /// 从提醒「看账号」跳过来时临时显示的那张账号卡（即使在账号页里被隐藏）；离开账号页时清空。
     @Published var accountCardRevealed: String?
@@ -314,6 +314,7 @@ final class Store: ObservableObject {
             self.assign(\.loadError, nil)
             self.onLocalUsageObserved?(local)
             WakeOrchestrator.shared.observeCodex(local.codexStat)
+            Task { @MainActor in CodexRelayOrchestrator.shared.observeCodex(local.codexStat) }
             self.quotaAlerts.observe(local, activeTools: self.onQuotaAlertActiveTools?() ?? [])
             SubscriptionReminderNotifier.observe(local)
             self.mergePeersAndPublish(local: local, isFullRefresh: true)

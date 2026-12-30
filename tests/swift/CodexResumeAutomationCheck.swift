@@ -67,7 +67,7 @@ struct CodexResumeAutomationCheck {
         try fm.createDirectory(at: tempHome, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: tempHome) }
 
-        // 4. schedule escaping + dedup per targetThreadId
+        // 4. schedule escaping + allow multiple times per thread; dedup only same thread + same hour/minute
         let specialMsg = "继续 \"任务\"\n路径 C:\\tmp\\a\t完成"
         let first = try CodexResumeAutomation.schedule(
             threadId: "thread-aaa",
@@ -91,11 +91,30 @@ struct CodexResumeAutomationCheck {
             codexHome: tempHome,
             nowMs: 1_005_000
         )
-        expect(second.id == first.id, "scheduling same thread should update in place")
-        expect(second.createdAtMs == 1_000_000 && second.updatedAtMs == 1_005_000, "timestamps should preserve createdAt")
+        expect(second.id != first.id, "scheduling same thread at a different time should create a new task")
+        expect(second.createdAtMs == 1_005_000 && second.updatedAtMs == 1_005_000, "new task timestamps should match nowMs")
+
+        let listedTwo = CodexResumeAutomation.listActiveTasks(codexHome: tempHome)
+        expect(listedTwo.count == 2, "expected 2 tasks for same thread at different times, got \(listedTwo.count)")
+        expect(listedTwo[0].id == first.id && listedTwo[0].hour == 1 && listedTwo[0].minute == 6, "first task should stay intact and sorted first")
+        expect(listedTwo[1].id == second.id && listedTwo[1].hour == 2 && listedTwo[1].minute == 14, "second task should be sorted second")
+
+        let secondDup = try CodexResumeAutomation.schedule(
+            threadId: "thread-aaa",
+            threadTitle: "测试标题同时间覆盖",
+            hour: 2,
+            minute: 14,
+            message: "同时间更新消息",
+            codexHome: tempHome,
+            nowMs: 1_008_000
+        )
+        expect(secondDup.id == second.id, "scheduling same thread at same hour/minute should update in place")
+        expect(secondDup.createdAtMs == 1_005_000 && secondDup.updatedAtMs == 1_008_000, "timestamps should preserve createdAt")
 
         let listedAfterDup = CodexResumeAutomation.listActiveTasks(codexHome: tempHome)
-        expect(listedAfterDup.count == 1 && listedAfterDup[0].hour == 2 && listedAfterDup[0].minute == 14, "expected 1 updated task")
+        expect(listedAfterDup.count == 2, "expected 2 tasks after same-time dedup, got \(listedAfterDup.count)")
+        expect(listedAfterDup[0].id == first.id && listedAfterDup[0].hour == 1 && listedAfterDup[0].minute == 6, "first task must remain untouched")
+        expect(listedAfterDup[1].id == second.id && listedAfterDup[1].prompt == "同时间更新消息", "second task should be updated in place")
 
         // 5. Escaped message round-trip
         let escapedTask = try CodexResumeAutomation.schedule(
@@ -110,7 +129,7 @@ struct CodexResumeAutomationCheck {
         let fetchedEsc = CodexResumeAutomation.listActiveTasks(codexHome: tempHome).first { $0.id == escapedTask.id }
         expect(fetchedEsc?.prompt == specialMsg, "prompt round-trip mismatch: \(String(describing: fetchedEsc?.prompt))")
 
-        // 6. External task updateTime preserves extra fields (model_prompt_sha256)
+        // 6. External task update preserves extra fields (model_prompt_sha256)
         let extDir = tempHome.appendingPathComponent("automations/ext-one", isDirectory: true)
         try fm.createDirectory(at: extDir, withIntermediateDirectories: true)
         let extToml = """
@@ -128,19 +147,71 @@ struct CodexResumeAutomationCheck {
         """
         try extToml.write(to: extDir.appendingPathComponent("automation.toml"), atomically: true, encoding: .utf8)
 
-        let updatedExt = try CodexResumeAutomation.updateTime(
+        let updatedExt = try CodexResumeAutomation.update(
             id: "ext-one",
             hour: 5,
             minute: 20,
             codexHome: tempHome,
             nowMs: 2_000_000
         )
-        expect(updatedExt.hour == 5 && updatedExt.minute == 20, "updateTime should update hour/minute")
+        expect(updatedExt.hour == 5 && updatedExt.minute == 20, "update should update hour/minute")
         let extRaw = try String(contentsOf: extDir.appendingPathComponent("automation.toml"), encoding: .utf8)
-        expect(extRaw.contains("model_prompt_sha256 = \"abc123def\""), "updateTime must preserve extra fields")
-        expect(extRaw.contains("prompt = \"原始内容\""), "updateTime must preserve prompt")
-        expect(extRaw.contains("created_at = 900000"), "updateTime must preserve created_at")
-        expect(extRaw.contains("updated_at = 2000000"), "updateTime must update updated_at")
+        expect(extRaw.contains("model_prompt_sha256 = \"abc123def\""), "update must preserve extra fields")
+        expect(extRaw.contains("prompt = \"原始内容\""), "update without message must preserve prompt")
+        expect(extRaw.contains("created_at = 900000"), "update must preserve created_at")
+        expect(extRaw.contains("updated_at = 2000000"), "update must update updated_at")
+
+        // 6b. Update time + escaped multiline message on external task
+        let editedMsg = "新指令 \"第一行\"\n路径 C:\\tmp\\b\t完成"
+        let updatedExtMsg = try CodexResumeAutomation.update(
+            id: "ext-one",
+            hour: 6,
+            minute: 45,
+            message: editedMsg,
+            codexHome: tempHome,
+            nowMs: 2_001_000
+        )
+        expect(updatedExtMsg.hour == 6 && updatedExtMsg.minute == 45 && updatedExtMsg.prompt == editedMsg, "update should return updated time and message")
+        let reloadedExtMsg = CodexResumeAutomation.listActiveTasks(codexHome: tempHome).first { $0.id == "ext-one" }
+        expect(reloadedExtMsg?.prompt == editedMsg, "updated prompt round-trip mismatch")
+        let extRawAfterMsg = try String(contentsOf: extDir.appendingPathComponent("automation.toml"), encoding: .utf8)
+        expect(extRawAfterMsg.contains("model_prompt_sha256 = \"abc123def\""), "update with message must preserve extra fields")
+        expect(extRawAfterMsg.contains("created_at = 900000"), "update with message must preserve created_at")
+        expect(extRawAfterMsg.contains("updated_at = 2001000"), "update with message must update updated_at")
+
+        // 6c. Whitespace-only message falls back to defaultMessage
+        let updatedBlank = try CodexResumeAutomation.update(
+            id: "ext-one",
+            hour: 5,
+            minute: 20,
+            message: "  \n\t  ",
+            codexHome: tempHome,
+            nowMs: 2_002_000
+        )
+        expect(updatedBlank.prompt == CodexResumeAutomation.defaultMessage, "blank message should fall back to defaultMessage")
+
+        // 6d. Managed task message-only edit preserves time, title and createdAtMs
+        let managedOnlyMsg = try CodexResumeAutomation.update(
+            id: second.id,
+            hour: secondDup.hour,
+            minute: secondDup.minute,
+            message: "仅改发送内容",
+            codexHome: tempHome,
+            nowMs: 2_003_000
+        )
+        expect(managedOnlyMsg.hour == secondDup.hour && managedOnlyMsg.minute == secondDup.minute, "message-only edit must keep time")
+        expect(managedOnlyMsg.name == secondDup.name && managedOnlyMsg.createdAtMs == secondDup.createdAtMs, "message-only edit must keep name and createdAt")
+        expect(managedOnlyMsg.prompt == "仅改发送内容" && managedOnlyMsg.updatedAtMs == 2_003_000, "message-only edit must update prompt and updatedAt")
+
+        // 6e. Invalid and missing IDs rejected by update
+        do {
+            try CodexResumeAutomation.update(id: "../bad", hour: 1, minute: 0, message: "x", codexHome: tempHome)
+            fail("update should reject invalid id")
+        } catch CodexResumeError.invalidId {}
+        do {
+            try CodexResumeAutomation.update(id: "does-not-exist", hour: 1, minute: 0, message: "x", codexHome: tempHome)
+            fail("update should throw notFound for missing id")
+        } catch CodexResumeError.notFound {}
 
         // 7. Filtering: PAUSED and non-heartbeat and codex.db completed state
         let pausedDir = tempHome.appendingPathComponent("automations/ext-paused", isDirectory: true)
@@ -233,9 +304,11 @@ struct CodexResumeAutomationCheck {
         let fbThreads = CodexResumeAutomation.listRecentThreads(codexHome: fallbackHome, limit: 5)
         expect(fbThreads.count == 1 && fbThreads[0].id == "fb-1" && fbThreads[0].projectName == "App", "fallback state_5 failed")
 
-        // 9. cancel deletes directory and is idempotent
+        // 9. cancel deletes directory, keeps sibling task for same thread, and is idempotent
+        let secondTomlURL = tempHome.appendingPathComponent("automations/\(second.id)/automation.toml")
         try CodexResumeAutomation.cancel(id: first.id, codexHome: tempHome)
         expect(!fm.fileExists(atPath: tomlURL.path), "cancelled task should be deleted")
+        expect(fm.fileExists(atPath: secondTomlURL.path), "sibling task for same thread should remain")
         try CodexResumeAutomation.cancel(id: first.id, codexHome: tempHome)
 
         print("codex resume automation checks passed")

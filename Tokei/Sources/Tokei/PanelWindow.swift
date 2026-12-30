@@ -14,6 +14,13 @@ final class PanelWindow: NSPanel {
 
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if PanelEditShortcuts.handleEditKeyEquivalent(event, responder: firstResponder) {
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: PanelAnchoring.provisionalSize.width, height: 600),
                    styleMask: [.borderless, .nonactivatingPanel],

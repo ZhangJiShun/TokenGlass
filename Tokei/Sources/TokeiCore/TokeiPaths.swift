@@ -83,6 +83,12 @@ public enum TokeiPaths {
     public static func codexAuthMutationLockFile(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         tokeiDir(env: env).appendingPathComponent("codex-auth.lock")
     }
+    public static func codexRelayStateFile(env: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        if let override = env["TOKEI_CODEX_RELAY_STATE_FILE"], !override.isEmpty {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath)
+        }
+        return tokeiDir(env: env).appendingPathComponent("codex_relay_state.json")
+    }
     /// 单文件采集器（供独立命令行和其他设备用；App 自己跑包里的 collector 目录）。
     public static var collectorScriptFile: URL { tokeiDir().appendingPathComponent("tokei-collector.pyz") }
     public static var scriptVersionFile: URL { tokeiDir().appendingPathComponent("script.version") }

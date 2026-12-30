@@ -49,6 +49,9 @@ public struct CodexResumeTask: Equatable, Identifiable, Sendable {
     public var createdAtMs: Int64
     public var updatedAtMs: Int64
     public var isManagedByTokenGlass: Bool
+    public var isManagedByRelay: Bool {
+        id.hasPrefix(CodexResumeAutomation.relayManagedIdPrefix)
+    }
 
     public init(
         id: String,
@@ -107,9 +110,10 @@ public enum CodexResumeError: Error, LocalizedError, Equatable {
 }
 
 /// 读写本机 Codex `~/.codex/automations/<id>/automation.toml` 一次性 heartbeat 定时任务。
-/// 直接与 Codex 桌面端「定时任务」入口共用同一份文件，0 额度即可创建、改时间、取消。
+/// 直接与 Codex 桌面端「定时任务」入口共用同一份文件，0 额度即可创建、编辑时间与内容、取消。
 public enum CodexResumeAutomation {
     public static let managedIdPrefix = "tg-resume-"
+    public static let relayManagedIdPrefix = "tg-relay-"
     public static let defaultMessage = "继续任务"
     private static let tomlFilename = "automation.toml"
 
@@ -160,6 +164,15 @@ public enum CodexResumeAutomation {
         let comps = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(targetEpoch)))
         guard let h = comps.hour, let m = comps.minute else { return nil }
         return CodexResumeTime(hour: h, minute: m)
+    }
+
+    public static func nextWholeMinuteEpoch(after epoch: Int, minimumLeadSeconds: Int = 20) -> Int {
+        ((epoch + max(0, minimumLeadSeconds)) / 60 + 1) * 60
+    }
+
+    public static func hourMinute(forEpoch epoch: Int, calendar: Calendar = .current) -> CodexResumeTime {
+        let comps = calendar.dateComponents([.hour, .minute], from: Date(timeIntervalSince1970: TimeInterval(epoch)))
+        return CodexResumeTime(hour: comps.hour ?? 0, minute: comps.minute ?? 0)
     }
 
     public static func listRecentThreads(
@@ -233,7 +246,7 @@ public enum CodexResumeAutomation {
                 status: "ACTIVE",
                 createdAtMs: createdAtMs,
                 updatedAtMs: updatedAtMs,
-                isManagedByTokenGlass: id.hasPrefix(managedIdPrefix)
+                isManagedByTokenGlass: id.hasPrefix(managedIdPrefix) || id.hasPrefix(relayManagedIdPrefix)
             ))
         }
 
@@ -252,7 +265,8 @@ public enum CodexResumeAutomation {
         minute: Int,
         message: String,
         codexHome: URL = TokeiPaths.codexHomeDir(),
-        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        managedId: String? = nil
     ) throws -> CodexResumeTask {
         let cleanThreadId = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanThreadId.isEmpty else { throw CodexResumeError.invalidThreadId }
@@ -263,11 +277,24 @@ public enum CodexResumeAutomation {
         let clampedMinute = max(0, min(59, minute))
         let rrule = buildRRule(hour: clampedHour, minute: clampedMinute)
 
-        let existing = listActiveTasks(codexHome: codexHome).first {
-            $0.isManagedByTokenGlass && $0.targetThreadId == cleanThreadId
+        let id: String
+        let createdAtMs: Int64
+        if let managedId, !managedId.isEmpty {
+            guard isValidAutomationId(managedId) else { throw CodexResumeError.invalidId }
+            id = managedId
+            let existingManaged = listActiveTasks(codexHome: codexHome).first { $0.id == managedId }
+            createdAtMs = existingManaged?.createdAtMs ?? nowMs
+        } else {
+            let existing = listActiveTasks(codexHome: codexHome).first {
+                !$0.isManagedByRelay
+                    && $0.isManagedByTokenGlass
+                    && $0.targetThreadId == cleanThreadId
+                    && $0.hour == clampedHour
+                    && $0.minute == clampedMinute
+            }
+            id = existing?.id ?? "\(managedIdPrefix)\(UUID().uuidString.lowercased())"
+            createdAtMs = existing?.createdAtMs ?? nowMs
         }
-        let id = existing?.id ?? "\(managedIdPrefix)\(UUID().uuidString.lowercased())"
-        let createdAtMs = existing?.createdAtMs ?? nowMs
         let cleanedTitle = sanitizeTitle(threadTitle)
         let shortTitle = String(cleanedTitle.prefix(28))
         let name = shortTitle.isEmpty ? "恢复后继续任务" : "恢复后继续 · \(shortTitle)"
@@ -311,15 +338,16 @@ public enum CodexResumeAutomation {
             status: "ACTIVE",
             createdAtMs: createdAtMs,
             updatedAtMs: nowMs,
-            isManagedByTokenGlass: id.hasPrefix(managedIdPrefix)
+            isManagedByTokenGlass: id.hasPrefix(managedIdPrefix) || id.hasPrefix(relayManagedIdPrefix)
         )
     }
 
     @discardableResult
-    public static func updateTime(
+    public static func update(
         id: String,
         hour: Int,
         minute: Int,
+        message: String? = nil,
         codexHome: URL = TokeiPaths.codexHomeDir(),
         nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
     ) throws -> CodexResumeTask {
@@ -337,18 +365,31 @@ public enum CodexResumeAutomation {
         } catch {
             throw CodexResumeError.ioFailed(error.localizedDescription)
         }
+        let originalUpdatedMs = parseTOMLFields(original)?.ints["updated_at"] ?? 0
+        if let dbState = readAutomationDBStates(codexHome: codexHome)[id],
+           dbState.updatedAtMs >= originalUpdatedMs,
+           (dbState.status != "ACTIVE" || (dbState.lastRunAtMs != nil && dbState.nextRunAtMs == nil)) {
+            throw CodexResumeError.ioFailed("该定时任务已执行或已暂停，请重新新建续跑任务")
+        }
 
         let clampedHour = max(0, min(23, hour))
         let clampedMinute = max(0, min(59, minute))
         let newRRule = buildRRule(hour: clampedHour, minute: clampedMinute)
 
+        var updates: [(String, String)] = [
+            ("rrule", tomlString(newRRule)),
+            ("status", tomlString("ACTIVE")),
+            ("updated_at", "\(nowMs)"),
+        ]
+        if let message {
+            let trimmedMsg = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanMsg = trimmedMsg.isEmpty ? defaultMessage : trimmedMsg
+            updates.insert(("prompt", tomlString(cleanMsg)), at: 0)
+        }
+
         let updatedText = replacingTOMLKeys(
             in: original,
-            updates: [
-                ("rrule", tomlString(newRRule)),
-                ("status", tomlString("ACTIVE")),
-                ("updated_at", "\(nowMs)"),
-            ]
+            updates: updates
         )
 
         do {
@@ -382,7 +423,7 @@ public enum CodexResumeAutomation {
             status: "ACTIVE",
             createdAtMs: createdAtMs,
             updatedAtMs: nowMs,
-            isManagedByTokenGlass: id.hasPrefix(managedIdPrefix)
+            isManagedByTokenGlass: id.hasPrefix(managedIdPrefix) || id.hasPrefix(relayManagedIdPrefix)
         )
     }
 
@@ -560,12 +601,23 @@ public enum CodexResumeAutomation {
     }
 
     private static func tomlString(_ value: String) -> String {
-        let escaped = value
-            .replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "\n", with: "\\n")
-            .replacingOccurrences(of: "\r", with: "\\r")
-            .replacingOccurrences(of: "\t", with: "\\t")
-            .replacingOccurrences(of: "\"", with: "\\\"")
+        var escaped = ""
+        escaped.reserveCapacity(value.count)
+        for scalar in value.unicodeScalars {
+            switch scalar.value {
+            case 0x5C: escaped.append("\\\\")
+            case 0x22: escaped.append("\\\"")
+            case 0x08: escaped.append("\\b")
+            case 0x09: escaped.append("\\t")
+            case 0x0A: escaped.append("\\n")
+            case 0x0C: escaped.append("\\f")
+            case 0x0D: escaped.append("\\r")
+            case 0x00...0x1F, 0x7F:
+                escaped.append(String(format: "\\u%04X", scalar.value))
+            default:
+                escaped.unicodeScalars.append(scalar)
+            }
+        }
         return "\"\(escaped)\""
     }
 

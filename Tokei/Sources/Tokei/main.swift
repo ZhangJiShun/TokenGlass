@@ -123,4 +123,5 @@ let app = NSApplication.shared
 let appDelegate = AppDelegate()
 app.delegate = appDelegate
 _ = app.setActivationPolicy(.accessory)
+app.mainMenu = PanelEditShortcuts.buildStandardMainMenu()
 NSApp.run()

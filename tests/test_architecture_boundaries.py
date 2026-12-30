@@ -33,6 +33,7 @@ PURE_MODEL_AND_LOGIC_FILES = (
     "ClaudeDesktopSwitcher.swift",
     "CodexAuthSwitcher.swift",
     "CodexDesktopStateBridge.swift",
+    "CodexRelayCore.swift",
     "CodexResumeAutomation.swift",
     "CodexWakeCore.swift",
     "WakeCore.swift",

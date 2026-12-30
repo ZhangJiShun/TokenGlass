@@ -109,7 +109,7 @@ final class CodexAccountSync: ObservableObject {
     // MARK: - 1. 一键热切
 
     func startSwitch(to target: CodexSwitchTarget, onCompleted: @escaping () -> Void = {}) {
-        guard !isRunning else { return }
+        guard !isBusy else { return }
         guard let targetId = CodexAuthSwitcher.normalizedId(target.accountId), savedSlices[targetId] != nil else {
             phase = .failed(L("尚未保存账号 %@ 的登录状态，请先添加并登录。", "\(target.number)"))
             return
@@ -123,6 +123,8 @@ final class CodexAccountSync: ObservableObject {
             return
         }
         let mode = RunMode.switchAccount(targetNumber: target.number)
+        // 在任何 await 前同步占位，防止手动与自动切号发生 TOCTOU 并发进入。
+        phase = .running(mode: mode, step: 0)
         Task {
             let cliCount = await Self.checkStandaloneCLI()
             guard let cliCount else {
@@ -138,7 +140,6 @@ final class CodexAccountSync: ObservableObject {
                 return
             }
 
-            phase = .running(mode: mode, step: 0)
             let quit = await quitDesktopGracefully()
             guard quit.ok else {
                 phase = .failed(quit.error ?? L("无法退出 ChatGPT / Codex 桌面端，已停止；未改动任何文件。"))
@@ -191,10 +192,128 @@ final class CodexAccountSync: ObservableObject {
         }
     }
 
+    // MARK: - 1b. 自动接力专用安全热切（与手动一键换号共用 phase 互斥与全部安全护栏）
+
+    enum AutomatedSwitchOutcome: Equatable, Sendable {
+        case switched
+        case alreadyTarget
+        case busy
+        case blockedCLI(Int)
+        case failed(String)
+    }
+
+    func performAutomatedSwitch(
+        to target: CodexSwitchTarget,
+        forceOpenDesktop: Bool = true,
+        onStep: @escaping @MainActor (Int) -> Void = { _ in },
+        onCompleted: @escaping () -> Void = {}
+    ) async -> AutomatedSwitchOutcome {
+        guard !isBusy else { return .busy }
+        guard let targetId = CodexAuthSwitcher.normalizedId(target.accountId), savedSlices[targetId] != nil else {
+            return .failed(L("尚未保存账号 %@ 的登录状态，请先添加并登录。", "\(target.number)"))
+        }
+        if CodexAuthSwitcher.usesKeyringAuthStore() {
+            return .failed(CodexSwitchError.unsupportedKeyringMode.localizedDescriptionZh)
+        }
+        if let provider = CodexAuthSwitcher.thirdPartyModelProvider() {
+            return .failed(CodexSwitchError.thirdPartyProviderActive(provider).localizedDescriptionZh)
+        }
+
+        let mode = RunMode.switchAccount(targetNumber: target.number)
+        // 在任何 await 前同步占位，防止与手动操作并发进入。
+        phase = .running(mode: mode, step: 0)
+        onStep(0)
+
+        let cliCount = await Self.checkStandaloneCLI()
+        if Task.isCancelled {
+            phase = .idle
+            return .busy
+        }
+        guard let cliCount else {
+            standaloneCLICheckFailed = true
+            standaloneCLICount = 0
+            phase = .idle
+            return .failed(L("无法确认当前是否有终端 codex 会话在运行，为安全起见已暂停切号；稍后将自动重试。"))
+        }
+        standaloneCLICheckFailed = false
+        standaloneCLICount = cliCount
+        if cliCount > 0 {
+            phase = .idle
+            return .blockedCLI(cliCount)
+        }
+
+        let quit = await quitDesktopGracefully()
+        if Task.isCancelled {
+            phase = .idle
+            return .busy
+        }
+        guard quit.ok else {
+            let err = quit.error ?? L("无法退出 ChatGPT / Codex 桌面端，已停止；未改动任何文件。")
+            phase = .idle
+            return .failed(err)
+        }
+
+        phase = .running(mode: mode, step: 1)
+        onStep(1)
+        let bundlePath = quit.bundlePath ?? Self.detectDesktopAppBundlePath()
+        let shouldReopen = forceOpenDesktop || quit.wasRunning
+        let prepResult = await Self.backupAndSaveActive()
+        guard case .success(let prep) = prepResult else {
+            let msg: String
+            if case .failure(let m) = prepResult { msg = m } else { msg = L("备份当前登录状态失败") }
+            await Self.reopenDesktop(wasRunning: shouldReopen, bundlePath: bundlePath)
+            phase = .idle
+            return .failed(msg)
+        }
+
+        phase = .running(mode: mode, step: 2)
+        let swapResult = await Self.performHotSwap(
+            targetAccountId: targetId,
+            fromOwner: prep.ownerHash,
+            backupURL: prep.backupURL
+        )
+        switch swapResult {
+        case .alreadyTarget:
+            phase = .running(mode: mode, step: 3)
+            onStep(2)
+            await Self.reopenDesktop(wasRunning: shouldReopen, bundlePath: bundlePath)
+            await finishAndRefresh(
+                activeAccountId: targetId,
+                summary: L("当前已经是账号 %@", "\(target.number)"),
+                detail: L("已更新本地登录文件并重新打开桌面端。"),
+                backup: prep.backupURL.path,
+                onCompleted: onCompleted
+            )
+            phase = .idle
+            return .alreadyTarget
+        case .switched(let bridgedKeys):
+            phase = .running(mode: mode, step: 3)
+            onStep(2)
+            await Self.reopenDesktop(wasRunning: shouldReopen, bundlePath: bundlePath)
+            let summary = bridgedKeys > 0
+                ? L("已自动切换到账号 %@（本地会话与项目分组已同步）", "\(target.number)")
+                : L("已自动切换到账号 %@（本地会话已保留）", "\(target.number)")
+            let detail = L("桌面端已按原路径重新打开，TokenGlass 正在衔接自动续跑。")
+            await finishAndRefresh(
+                activeAccountId: targetId,
+                summary: summary,
+                detail: detail,
+                backup: prep.backupURL.path,
+                onCompleted: onCompleted
+            )
+            phase = .idle
+            return .switched
+        case .failed(let msg):
+            await Self.reopenDesktop(wasRunning: shouldReopen, bundlePath: bundlePath)
+            phase = .idle
+            return .failed(msg)
+        }
+    }
+
     // MARK: - 2. 首次添加 / 重新登录（全程不调 codex logout）
 
     func startPrepareCapture(for target: CodexSwitchTarget?) {
-        guard !isRunning else { return }
+        guard !isBusy else { return }
         if CodexAuthSwitcher.usesKeyringAuthStore() {
             phase = .failed(CodexSwitchError.unsupportedKeyringMode.localizedDescriptionZh)
             return
@@ -204,6 +323,8 @@ final class CodexAccountSync: ObservableObject {
             return
         }
         let mode = RunMode.prepareCapture(targetNumber: target?.number)
+        // 在任何 await 前同步占位，防止与自动接力切号并发进入。
+        phase = .running(mode: mode, step: 0)
         Task {
             let cliCount = await Self.checkStandaloneCLI()
             guard let cliCount else {
@@ -219,7 +340,6 @@ final class CodexAccountSync: ObservableObject {
                 return
             }
 
-            phase = .running(mode: mode, step: 0)
             let quit = await quitDesktopGracefully()
             guard quit.ok else {
                 phase = .failed(quit.error ?? L("无法退出 ChatGPT / Codex 桌面端，已停止；未改动任何文件。"))
@@ -371,12 +491,14 @@ final class CodexAccountSync: ObservableObject {
             phase = .failed(L("不能移除当前正在登录的账号，请先切换到另一个账号。"))
             return
         }
+        phase = .running(mode: .prepareCapture(targetNumber: nil), step: 0)
         Task {
             let err = await Self.removeAccountWork(accountId: norm)
             await reloadLocalState()
             if let err {
                 phase = .failed(err)
             } else {
+                phase = .idle
                 WakeOrchestrator.shared.notifyCodexAccountChanged()
                 onCompleted()
             }

@@ -104,6 +104,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.onQuotaAlertActiveTools = { [weak self] in self?.quotaAlertActiveTools() ?? [] }
         store.onRefreshSettled = { [weak self] in self?.scheduleNextRefreshTimer() }
         WakeOrchestrator.shared.onUsageRefreshNeeded = { [weak self] in self?.store.refreshForExternalChange() }
+        Task { @MainActor [weak self] in
+            CodexRelayOrchestrator.shared.onUsageRefreshNeeded = { [weak self] in self?.store.refreshForExternalChange() }
+        }
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -198,6 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GitHubStarStore.shared.refreshIfNeeded()
         autoFetchPricing()
         WakeOrchestrator.shared.start()
+        Task { @MainActor in CodexRelayOrchestrator.shared.start() }
         // 用单次按需调度 + tolerance 替代 2 秒空转，空闲期不再每天唤醒 43,200 次；
         // 目录核对拆给 120 秒低频维护定时器（锁屏/睡眠时停止）。
         scheduleNextRefreshTimer()
@@ -542,7 +546,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func updateStatusTitle() {
-        if isPanelShown { updateAccountCardActivity() }
         guard let b = statusItem?.button else { return }
         // 动态显示：正在用某个 AI 工具时，换成它的图标环 + 剩余用量。
         if let dynamic = dynamicStatusResult() {
@@ -739,12 +742,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let previous = activityTracker.lastActive[event.tool]
         // 每个工具的活动都记下：打开面板时表盘要停在正在用的工具上，不受菜单栏「参与的工具」限制。
         activityTracker.note(event.tool, at: event.at)
-        if isPanelShown { updateAccountCardActivity() }
         guard refreshPauseReasons.isEmpty else { return }
         let settings = dynamicSettings
         let alertTools = quotaAlertTools
         scheduleNextRefreshTimer()
-        if isPanelShown { scheduleDynamicExpiry() }
         guard (settings.enabled && settings.tools.contains(event.tool)) || alertTools.contains(event.tool) else { return }
         // 刚开始用（或隔了很久又用）：顺手刷新一次，让环里的剩余量是新的。
         if previous == nil || event.at.timeIntervalSince(previous ?? event.at) > settings.hold {
@@ -775,10 +776,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 一个工具可能有几个统计来源（WorkBuddy 国际版是另一个 id），按和算。
             let total = tool.usageIDs.reduce(0) { sum, id in sum + (lines.first { $0.id == id }?.tokens ?? 0) }
             activityTracker.observeTotal(tool, total: total, at: now)
-        }
-        if isPanelShown {
-            updateAccountCardActivity(now: now)
-            scheduleDynamicExpiry()
         }
     }
 
@@ -856,9 +853,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let now = Date()
         let settings = dynamicSettings
-        let activityChange: Date? = isPanelShown
-            ? activityTracker.nextChange(now: now, hold: settings.hold, enabled: Set(ActivityTool.all))
-            : (settings.enabled ? activityTracker.nextChange(now: now, hold: settings.hold, enabled: settings.tools) : nil)
+        let activityChange = settings.enabled
+            ? activityTracker.nextChange(now: now, hold: settings.hold, enabled: settings.tools)
+            : nil
         let resetChange = nextQuotaReset(after: now, now: now)
         guard let next = [activityChange, resetChange].compactMap({ $0 }).min() else {
             activityExpiryTimer?.invalidate()
@@ -979,6 +976,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ensurePanelController()
         store.refresh(prewarmQuotaDetail: true)
         store.dialAutoCandidates = activityTracker.dialCandidates(now: Date(), hold: dynamicSettings.hold)
+        // 仅在打开面板那一刻快照一次账号页在用工具；面板开着期间不重排，避免设置时卡片跳走。
         updateAccountCardActivity()
         updatePanelLayout(for: button)
         panelController.show(size: panelLayout.contentSize, anchorButton: button)
@@ -1019,6 +1017,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             anchorVisibleFrame: button.window?.screen?.visibleFrame,
             fallbackVisibleFrame: NSScreen.screens.first?.visibleFrame
         )
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated { CodexRelayOrchestrator.shared.stop() }
     }
 }
 

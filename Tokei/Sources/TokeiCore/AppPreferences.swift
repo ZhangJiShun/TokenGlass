@@ -48,6 +48,7 @@ public enum AppPreferences {
     public static let accountsCodexSwitchExpanded = PrefKey("accountsCodexSwitchExpanded", default: false)
     public static let accountsCodexManageExpanded = PrefKey("accountsCodexManageExpanded", default: false)
     public static let accountsCodexResumeExpanded = PrefKey("accountsCodexResumeExpanded", default: false)
+    public static let accountsCodexResumeTab = PrefKey("accountsCodexResumeTab", default: "single")
     /// 账号页隐藏的工具卡（逗号分隔的工具 id，见 `AccountCardOrdering.decodeHidden`）；空 = 全部显示。
     public static let accountCardsHidden = PrefKey("accountCardsHidden", default: "")
     public static let brightnessControlEnabled = PrefKey("brightnessControlEnabled", default: true)
